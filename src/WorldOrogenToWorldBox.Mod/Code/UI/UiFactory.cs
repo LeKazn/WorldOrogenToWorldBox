@@ -145,12 +145,12 @@ namespace WorldOrogenToWorldBox.Mod.UI
             return input;
         }
 
-        public static SwitchButton CreateToggleRow(Transform parent, string name, string label, bool initialValue, Action<bool> onChanged, out Text labelText)
+        public static NeoModLoader.General.UI.Prefabs.SwitchButton CreateToggleRow(Transform parent, string name, string label, bool initialValue, Action<bool> onChanged, out Text labelText)
         {
             RectTransform row = CreateRow(parent, name, 18f, 4f);
             labelText = CreateLabel(row, "Label", label, 8, TextAnchor.MiddleLeft, TextPrimary, 16f);
 
-            var sw = UnityEngine.Object.Instantiate(SwitchButton.Prefab, row);
+            var sw = UnityEngine.Object.Instantiate(NeoModLoader.General.UI.Prefabs.SwitchButton.Prefab, row);
             sw.name = "Toggle";
             sw.transform.localScale = Vector3.one;
             bool state = initialValue;
