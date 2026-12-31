@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using NeoModLoader.General;
 using UnityEngine;
 using UnityEngine.UI;
 using WorldOrogenCore.Discovery;
@@ -31,10 +32,17 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
         public PreviewPanel(Transform parent)
         {
-            var box = UiFactory.CreatePanel(parent, "PreviewPanel", new Color(0.05f, 0.07f, 0.10f, 1f), false, 0f, 0);
+            var box = UiFactory.CreatePanel(
+                parent,
+                "PreviewPanel",
+                Color.white,
+                vertical: false,
+                spacing: 0f,
+                padding: 0,
+                spritePath: "ui/special/windowInnerSliced");
             var ble = box.AddComponent<LayoutElement>();
-            ble.preferredHeight = 128f;
-            ble.minHeight = 96f;
+            ble.preferredHeight = 144f;
+            ble.minHeight = 144f;
             ble.flexibleWidth = 1f;
             ble.flexibleHeight = 0f;
 
@@ -43,20 +51,33 @@ namespace WorldOrogenToWorldBox.Mod.UI
             var rRt = rawGo.GetComponent<RectTransform>();
             rRt.anchorMin = Vector2.zero;
             rRt.anchorMax = Vector2.one;
-            rRt.offsetMin = new Vector2(2f, 2f);
-            rRt.offsetMax = new Vector2(-2f, -2f);
+            rRt.offsetMin = new Vector2(4f, 22f);
+            rRt.offsetMax = new Vector2(-4f, -4f);
 
             _image = rawGo.GetComponent<RawImage>();
-            _image.color = new Color(0.20f, 0.24f, 0.30f, 1f);
+            _image.color = new Color(0.10f, 0.13f, 0.18f, 1f);
 
-            var ovGo = new GameObject("PreviewOverlay", typeof(RectTransform));
+            var ovGo = new GameObject("PreviewOverlay", typeof(RectTransform), typeof(Image));
             ovGo.transform.SetParent(box.transform, false);
+            var ovImg = ovGo.GetComponent<Image>();
+            ovImg.color = new Color(0.04f, 0.05f, 0.08f, 0.85f);
+            ovImg.raycastTarget = false;
             var ovRt = ovGo.GetComponent<RectTransform>();
             ovRt.anchorMin = new Vector2(0f, 0f);
             ovRt.anchorMax = new Vector2(1f, 0f);
-            ovRt.offsetMin = new Vector2(4f, 2f);
-            ovRt.offsetMax = new Vector2(-4f, 16f);
-            _overlayText = UiFactory.CreateLabel(ovGo.transform, "Text", UiFactory.SafeLoc("wo_no_source", "Select an export"), 7, TextAnchor.LowerCenter, UiFactory.TextMuted, 14f);
+            ovRt.pivot = new Vector2(0.5f, 0f);
+            ovRt.offsetMin = new Vector2(4f, 4f);
+            ovRt.offsetMax = new Vector2(-4f, 20f);
+
+            _overlayText = OT.CreateText(ovGo.transform, "Text", 7, TextAnchor.MiddleCenter, UiFactory.TextMuted);
+            _overlayText.text = UiFactory.SafeLoc("wo_no_source", "Select an export");
+            _overlayText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _overlayText.verticalOverflow = VerticalWrapMode.Truncate;
+            var tRt = _overlayText.rectTransform;
+            tRt.anchorMin = Vector2.zero;
+            tRt.anchorMax = Vector2.one;
+            tRt.offsetMin = new Vector2(4f, 0f);
+            tRt.offsetMax = new Vector2(-4f, 0f);
         }
 
         public void Bind(string sourcePath, DetectedExportManifest manifest, ImportSettings settings)
@@ -213,6 +234,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             if (err != null)
             {
+                _overlayText.color = UiFactory.TextError;
                 _overlayText.text = err;
                 return;
             }
@@ -232,6 +254,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             _texture.LoadRawTextureData(res.Rgba);
             _texture.Apply(updateMipmaps: false, makeNoLongerReadable: false);
+            _overlayText.color = UiFactory.TextPrimary;
             _overlayText.text = $"{_settings.WidthChunks}x{_settings.HeightChunks} ch ({_settings.WidthTiles}x{_settings.HeightTiles}) | R:{res.Rivers} L:{res.Lakes}";
         }
 

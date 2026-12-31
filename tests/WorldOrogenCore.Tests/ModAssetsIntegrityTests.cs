@@ -168,5 +168,16 @@ namespace WorldOrogenCore.Tests
             string libResolverPath = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "Code", "LibResolver.cs");
             Assert.False(File.Exists(libResolverPath), "LibResolver.cs must remain removed because NML calls GetTypes() before OnModLoad().");
         }
+
+        [Fact]
+        public void UiFactory_VerticalLayouts_ControlChildHeight()
+        {
+            string repoRoot = FindRepoRoot();
+            string uiFactoryPath = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "Code", "UI", "UiFactory.cs");
+            string source = File.ReadAllText(uiFactoryPath);
+
+            Assert.Contains("childControlHeight = true;", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("childControlHeight = false;", source, StringComparison.Ordinal);
+        }
     }
 }

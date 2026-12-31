@@ -25,10 +25,13 @@ namespace WorldOrogenToWorldBox.Mod.UI
         private readonly SimpleButton[] _tabButtons = new SimpleButton[4];
 
         // Dynamic controls refreshed on source load or size change
+        private readonly RectTransform _scrollContent;
+        private readonly ScrollRect _scrollRect;
         private Text _sourceInfoText;
         private Text _widthValText;
         private Text _heightValText;
         private Text _largeWarnText;
+        private Text _presetsHeader;
         private RectTransform _presetsRow;
         private Text _bankValText;
         private SliderBar _u0Slider, _u1Slider, _v0Slider, _v1Slider;
@@ -43,13 +46,20 @@ namespace WorldOrogenToWorldBox.Mod.UI
             _settings = initialSettings;
             _onSettingsChanged = onSettingsChanged;
 
-            var container = UiFactory.CreatePanel(parent, "SettingsTabsPanel", UiFactory.SubPanelColor, true, 3f, 4);
+            var container = UiFactory.CreatePanel(
+                parent,
+                "SettingsTabsPanel",
+                Color.white,
+                true,
+                4f,
+                5,
+                spritePath: "ui/special/windowInnerSliced");
             var cle = container.AddComponent<LayoutElement>();
             cle.flexibleWidth = 1f;
             cle.flexibleHeight = 1f;
 
             // Tab bar
-            RectTransform tabRow = UiFactory.CreateRow(container.transform, "TabBar", 18f, 2f);
+            RectTransform tabRow = UiFactory.CreateRow(container.transform, "TabBar", 20f, 3f);
             string[] labels =
             {
                 UiFactory.SafeLoc("wo_tab_size", "Size"),
@@ -61,18 +71,20 @@ namespace WorldOrogenToWorldBox.Mod.UI
             for (int i = 0; i < 4; i++)
             {
                 int tabIndex = i;
-                var btn = UiFactory.CreateActionButton(tabRow, "Tab_" + i, labels[i], () => SelectTab(tabIndex), 60f, 16f, primary: i == 0);
-                btn.GetComponent<LayoutElement>().flexibleWidth = 1f;
+                var btn = UiFactory.CreateActionButton(tabRow, "Tab_" + i, labels[i], () => SelectTab(tabIndex), 50f, 18f, primary: i == 0);
+                var btnLe = btn.GetComponent<LayoutElement>();
+                btnLe.minWidth = 50f;
+                btnLe.flexibleWidth = 1f;
                 _tabButtons[i] = btn;
             }
 
             // Scrollable pages host
-            RectTransform scrollContent = UiFactory.CreateScrollArea(container.transform, "SettingsScroll", 230f);
+            _scrollContent = UiFactory.CreateScrollArea(container.transform, "SettingsScroll", 220f, out _scrollRect);
 
-            _pages[0] = BuildSizePage(scrollContent);
-            _pages[1] = BuildTerrainPage(scrollContent);
-            _pages[2] = BuildBiomesPage(scrollContent);
-            _pages[3] = BuildSimPage(scrollContent);
+            _pages[0] = BuildSizePage(_scrollContent);
+            _pages[1] = BuildTerrainPage(_scrollContent);
+            _pages[2] = BuildBiomesPage(_scrollContent);
+            _pages[3] = BuildSimPage(_scrollContent);
 
             SelectTab(0);
         }
@@ -90,16 +102,26 @@ namespace WorldOrogenToWorldBox.Mod.UI
             {
                 bool active = i == index;
                 _pages[i].SetActive(active);
-                _tabButtons[i].Background.sprite = SpriteTextureLoader.getSprite(
+                Sprite sp = SpriteTextureLoader.getSprite(
                     active ? "ui/special/special_buttonRed" : "ui/special/special_buttonGray");
+                if (sp != null) _tabButtons[i].Background.sprite = sp;
+            }
+
+            if (_scrollContent != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(_scrollContent);
+            }
+            if (_scrollRect != null)
+            {
+                _scrollRect.verticalNormalizedPosition = 1f;
             }
         }
 
         private GameObject BuildSizePage(Transform parent)
         {
-            var page = UiFactory.CreatePanel(parent, "Page_Size", Color.clear, true, 3f, 2);
+            var page = UiFactory.CreatePanel(parent, "Page_Size", Color.clear, true, 4f, 2);
 
-            _sourceInfoText = UiFactory.CreateLabel(page.transform, "SourceInfo", UiFactory.SafeLoc("wo_no_source", "No export loaded."), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 14f);
+            _sourceInfoText = UiFactory.CreateLabel(page.transform, "SourceInfo", UiFactory.SafeLoc("wo_no_source", "No export loaded."), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 16f);
 
             UiFactory.CreateStepperRow(
                 page.transform, "WidthChunks",
@@ -122,8 +144,10 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 v => { _settings.LockAspectRatio = v; },
                 out _);
 
-            UiFactory.CreateLabel(page.transform, "PresetsLbl", UiFactory.SafeLoc("wo_presets", "Presets"), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 12f);
-            _presetsRow = UiFactory.CreateRow(page.transform, "PresetsRow", 16f, 2f);
+            _presetsHeader = UiFactory.CreateLabel(page.transform, "PresetsLbl", UiFactory.SafeLoc("wo_presets", "Presets"), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 14f);
+            _presetsRow = UiFactory.CreateRow(page.transform, "PresetsRow", 18f, 2f);
+            _presetsHeader.gameObject.SetActive(false);
+            _presetsRow.gameObject.SetActive(false);
 
             UiFactory.CreateSliderRow(
                 page.transform, "LonWrap",
@@ -133,38 +157,32 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 v => { _settings.CenterLongitudeDeg = v; NotifyChanged(); },
                 out _);
 
-            UiFactory.CreateToggleRow(
-                page.transform, "CropFull",
-                UiFactory.SafeLoc("wo_crop_full", "Full planet"),
-                IsFullCrop(),
-                full =>
-                {
-                    if (full)
-                    {
-                        _suppressCallbacks = true;
-                        _settings.CropMinU = 0.0;
-                        _settings.CropMaxU = 1.0;
-                        _settings.CropMinV = 0.0;
-                        _settings.CropMaxV = 1.0;
-                        _u0Slider.slider.value = 0f;
-                        _u1Slider.slider.value = 1f;
-                        _v0Slider.slider.value = 0f;
-                        _v1Slider.slider.value = 1f;
-                        _u0Val.text = "0%"; _u1Val.text = "100%";
-                        _v0Val.text = "0%"; _v1Val.text = "100%";
-                        _suppressCallbacks = false;
-                        RefreshSizeUI();
-                        NotifyChanged();
-                    }
-                },
-                out _);
+            RectTransform cropFullRow = UiFactory.CreateRow(page.transform, "CropFullRow", 20f, 4f);
+            UiFactory.CreateLabel(cropFullRow, "Label", UiFactory.SafeLoc("wo_crop_full", "Full planet"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 18f);
+            UiFactory.CreateActionButton(cropFullRow, "ResetCrop", "100%", () =>
+            {
+                _suppressCallbacks = true;
+                _settings.CropMinU = 0.0;
+                _settings.CropMaxU = 1.0;
+                _settings.CropMinV = 0.0;
+                _settings.CropMaxV = 1.0;
+                _u0Slider.slider.value = 0f;
+                _u1Slider.slider.value = 1f;
+                _v0Slider.slider.value = 0f;
+                _v1Slider.slider.value = 1f;
+                _u0Val.text = "0%"; _u1Val.text = "100%";
+                _v0Val.text = "0%"; _v1Val.text = "100%";
+                _suppressCallbacks = false;
+                RefreshSizeUI();
+                NotifyChanged();
+            }, 54f, 18f);
 
             _u0Slider = UiFactory.CreateSliderRow(page.transform, "CropU0", UiFactory.SafeLoc("wo_crop_u0", "Crop left (U0)"), (float)_settings.CropMinU, 0f, 0.9f, false, v => $"{v * 100f:0}%", v => UpdateCrop(u0: v), out _u0Val);
             _u1Slider = UiFactory.CreateSliderRow(page.transform, "CropU1", UiFactory.SafeLoc("wo_crop_u1", "Crop right (U1)"), (float)_settings.CropMaxU, 0.1f, 1f, false, v => $"{v * 100f:0}%", v => UpdateCrop(u1: v), out _u1Val);
             _v0Slider = UiFactory.CreateSliderRow(page.transform, "CropV0", UiFactory.SafeLoc("wo_crop_v0", "Crop top (V0)"), (float)_settings.CropMinV, 0f, 0.9f, false, v => $"{v * 100f:0}%", v => UpdateCrop(v0: v), out _v0Val);
             _v1Slider = UiFactory.CreateSliderRow(page.transform, "CropV1", UiFactory.SafeLoc("wo_crop_v1", "Crop bottom (V1)"), (float)_settings.CropMaxV, 0.1f, 1f, false, v => $"{v * 100f:0}%", v => UpdateCrop(v1: v), out _v1Val);
 
-            _largeWarnText = UiFactory.CreateLabel(page.transform, "LargeWarn", string.Empty, 7, TextAnchor.MiddleLeft, UiFactory.TextWarning, 14f);
+            _largeWarnText = UiFactory.CreateLabel(page.transform, "LargeWarn", string.Empty, 7, TextAnchor.MiddleLeft, UiFactory.TextWarning, 16f);
             _largeWarnText.gameObject.SetActive(false);
 
             return page;
@@ -172,7 +190,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
         private GameObject BuildTerrainPage(Transform parent)
         {
-            var page = UiFactory.CreatePanel(parent, "Page_Terrain", Color.clear, true, 3f, 2);
+            var page = UiFactory.CreatePanel(parent, "Page_Terrain", Color.clear, true, 4f, 2);
 
             UiFactory.CreateSliderRow(page.transform, "SeaLevel", UiFactory.SafeLoc("wo_sea_level", "Sea level (km)"), (float)_settings.SeaLevelOffsetKm, -2.0f, 2.0f, false, v => $"{v:+0.0;-0.0;0.0}", v => { _settings.SeaLevelOffsetKm = v; NotifyChanged(); }, out _);
 
@@ -198,9 +216,9 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 NotifyChanged();
             }, out rwVal);
 
-            RectTransform bankRow = UiFactory.CreateRow(page.transform, "BankStyleRow", 18f, 3f);
-            UiFactory.CreateLabel(bankRow, "Label", UiFactory.SafeLoc("wo_river_banks", "River banks"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 16f);
-            SimpleButton bankBtn = UiFactory.CreateActionButton(bankRow, "CycleBank", FormatBank(_settings.RiverBankStyle), CycleBankStyle, 82f, 16f);
+            RectTransform bankRow = UiFactory.CreateRow(page.transform, "BankStyleRow", 20f, 3f);
+            UiFactory.CreateLabel(bankRow, "Label", UiFactory.SafeLoc("wo_river_banks", "River banks"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 18f);
+            SimpleButton bankBtn = UiFactory.CreateActionButton(bankRow, "CycleBank", FormatBank(_settings.RiverBankStyle), CycleBankStyle, 82f, 18f);
             _bankValText = bankBtn.Text;
 
             return page;
@@ -208,7 +226,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
         private GameObject BuildBiomesPage(Transform parent)
         {
-            var page = UiFactory.CreatePanel(parent, "Page_Biomes", Color.clear, true, 3f, 2);
+            var page = UiFactory.CreatePanel(parent, "Page_Biomes", Color.clear, true, 4f, 2);
 
             UiFactory.CreateToggleRow(page.transform, "Thematic", UiFactory.SafeLoc("wo_thematic_biomes", "Special/thematic biomes"), _settings.EnableThematicBiomes, v => { _settings.EnableThematicBiomes = v; NotifyChanged(); }, out _);
             UiFactory.CreateToggleRow(page.transform, "SeaIce", UiFactory.SafeLoc("wo_sea_ice", "Polar sea ice"), _settings.EnableSeaIce, v => { _settings.EnableSeaIce = v; NotifyChanged(); }, out _);
@@ -220,15 +238,15 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
         private GameObject BuildSimPage(Transform parent)
         {
-            var page = UiFactory.CreatePanel(parent, "Page_Sim", Color.clear, true, 3f, 2);
+            var page = UiFactory.CreatePanel(parent, "Page_Sim", Color.clear, true, 4f, 2);
 
             UiFactory.CreateToggleRow(page.transform, "WildlifeOn", UiFactory.SafeLoc("wo_spawn_wildlife", "Spawn wildlife"), _settings.SpawnWildlife, v => { _settings.SpawnWildlife = v; }, out _);
             UiFactory.CreateSliderRow(page.transform, "WildlifeDens", UiFactory.SafeLoc("wo_wildlife_density", "Wildlife density"), _settings.WildlifeDensity, 0f, 1f, false, v => $"{v * 100f:0}%", v => { _settings.WildlifeDensity = v; }, out _);
             UiFactory.CreateToggleRow(page.transform, "PreserveLaws", UiFactory.SafeLoc("wo_preserve_laws", "Preserve WO borders (Laws)"), _settings.PreserveOrogenWorldLaws, v => { _settings.PreserveOrogenWorldLaws = v; }, out _);
             UiFactory.CreateToggleRow(page.transform, "ForeverCold", UiFactory.SafeLoc("wo_forever_cold", "Forever Cold world law"), _settings.EnableForeverColdLaw, v => { _settings.EnableForeverColdLaw = v; }, out _);
 
-            RectTransform seedRow = UiFactory.CreateRow(page.transform, "SeedRow", 20f, 4f);
-            var seedLbl = UiFactory.CreateLabel(seedRow, "Label", UiFactory.SafeLoc("wo_seed", "Seed"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 16f);
+            RectTransform seedRow = UiFactory.CreateRow(page.transform, "SeedRow", 22f, 4f);
+            var seedLbl = UiFactory.CreateLabel(seedRow, "Label", UiFactory.SafeLoc("wo_seed", "Seed"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 18f);
             seedLbl.GetComponent<LayoutElement>().minWidth = 60f;
             seedLbl.GetComponent<LayoutElement>().flexibleWidth = 0f;
 
@@ -239,7 +257,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
                     _settings.Seed = parsed;
                     NotifyChanged();
                 }
-            }, 120f, 18f);
+            }, 120f, 20f);
 
             return page;
         }
@@ -337,6 +355,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
             for (int i = _presetsRow.childCount - 1; i >= 0; i--)
                 UnityEngine.Object.Destroy(_presetsRow.GetChild(i).gameObject);
 
+            int added = 0;
             foreach (var p in PresetCandidates)
             {
                 if (p.W > maxW || p.H > maxH) continue;
@@ -348,8 +367,14 @@ namespace WorldOrogenToWorldBox.Mod.UI
                     _settings.HeightChunks = ph;
                     RefreshSizeUI();
                     NotifyChanged();
-                }, 34f, 15f);
+                }, 34f, 16f);
+                added++;
             }
+
+            bool hasPresets = added > 0;
+            if (_presetsHeader != null) _presetsHeader.gameObject.SetActive(hasPresets);
+            if (_presetsRow != null) _presetsRow.gameObject.SetActive(hasPresets);
+            if (_scrollContent != null) LayoutRebuilder.ForceRebuildLayoutImmediate(_scrollContent);
         }
 
         private (int MaxW, int MaxH) GetMaxChunks()
@@ -367,10 +392,6 @@ namespace WorldOrogenToWorldBox.Mod.UI
             double ch = _manifest.PrimaryHeight * (_settings.CropMaxV - _settings.CropMinV);
             return ch > 0.0 ? Math.Max(0.25, Math.Min(4.0, cw / ch)) : 2.0;
         }
-
-        private bool IsFullCrop()
-            => _settings.CropMinU <= 0.001 && _settings.CropMaxU >= 0.999 &&
-               _settings.CropMinV <= 0.001 && _settings.CropMaxV >= 0.999;
 
         private void NotifyChanged()
         {

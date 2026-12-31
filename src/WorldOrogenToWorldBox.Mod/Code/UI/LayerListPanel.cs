@@ -15,6 +15,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
     public sealed class LayerListPanel
     {
         private readonly RectTransform _content;
+        private readonly ScrollRect _scrollRect;
         private readonly Text _seasonValueText;
         private readonly SimpleButton _seasonButton;
         private readonly Action _onChanged;
@@ -26,20 +27,28 @@ namespace WorldOrogenToWorldBox.Mod.UI
         {
             _onChanged = onChanged;
 
-            var container = UiFactory.CreatePanel(parent, "LayerListPanel", UiFactory.SubPanelColor, true, 2f, 3);
+            var container = UiFactory.CreatePanel(
+                parent,
+                "LayerListPanel",
+                Color.white,
+                true,
+                3f,
+                5,
+                spritePath: "ui/special/windowInnerSliced");
             var cle = container.AddComponent<LayoutElement>();
             cle.flexibleWidth = 1f;
             cle.flexibleHeight = 1f;
             cle.minHeight = 96f;
 
-            RectTransform headerRow = UiFactory.CreateRow(container.transform, "HeaderRow", 16f, 3f);
-            UiFactory.CreateLabel(headerRow, "Header", UiFactory.SafeLoc("wo_layers_header", "Detected Layers"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 14f);
+            RectTransform headerRow = UiFactory.CreateRow(container.transform, "HeaderRow", 18f, 4f);
+            UiFactory.CreateLabel(headerRow, "Header", UiFactory.SafeLoc("wo_layers_header", "Detected Layers"), 8, TextAnchor.MiddleLeft, UiFactory.TextPrimary, 16f);
 
-            _seasonButton = UiFactory.CreateActionButton(headerRow, "SeasonBtn", FormatSeason(SeasonKind.Year), CycleSeason, 62f, 15f);
+            _seasonButton = UiFactory.CreateActionButton(headerRow, "SeasonBtn", FormatSeason(SeasonKind.Year), CycleSeason, 58f, 16f);
             _seasonValueText = _seasonButton.Text;
             _seasonButton.gameObject.SetActive(false);
 
-            _content = UiFactory.CreateScrollArea(container.transform, "LayersScroll", 78f);
+            _content = UiFactory.CreateScrollArea(container.transform, "LayersScroll", 78f, out _scrollRect);
+            Rebuild();
         }
 
         public void Bind(DetectedExportManifest manifest, ImportSettings settings)
@@ -77,7 +86,9 @@ namespace WorldOrogenToWorldBox.Mod.UI
             if (_manifest == null || _settings == null)
             {
                 _seasonButton.gameObject.SetActive(false);
-                UiFactory.CreateLabel(_content, "Empty", UiFactory.SafeLoc("wo_no_source", "Select a World Orogen export."), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 14f);
+                UiFactory.CreateLabel(_content, "Empty", UiFactory.SafeLoc("wo_no_source", "Select a World Orogen export."), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 16f);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(_content);
+                if (_scrollRect != null) _scrollRect.verticalNormalizedPosition = 1f;
                 return;
             }
 
@@ -93,13 +104,13 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 bool isIgnored = !layer.IsRepresentable;
                 bool isEnabled = !isIgnored && (_settings.DisabledEntryPaths == null || !_settings.DisabledEntryPaths.Contains(layer.RelativePath));
 
-                RectTransform row = UiFactory.CreateRow(_content, "Layer_" + layer.FileName, 16f, 3f);
+                RectTransform row = UiFactory.CreateRow(_content, "Layer_" + layer.FileName, 18f, 3f);
 
                 if (!isIgnored)
                 {
                     string capturedPath = layer.RelativePath;
                     Text btnLabel = null;
-                    SimpleButton toggle = UiFactory.CreateActionButton(row, "Chk", isEnabled ? "ON" : "OFF", null, 28f, 14f, primary: isEnabled);
+                    SimpleButton toggle = UiFactory.CreateActionButton(row, "Chk", isEnabled ? "ON" : "OFF", null, 28f, 16f, primary: isEnabled);
                     btnLabel = toggle.Text;
                     toggle.Button.onClick.RemoveAllListeners();
                     toggle.Button.onClick.AddListener(() =>
@@ -115,14 +126,15 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
                         bool enabledNow = !_settings.DisabledEntryPaths.Contains(capturedPath);
                         if (btnLabel != null) btnLabel.text = enabledNow ? "ON" : "OFF";
-                        toggle.Background.sprite = SpriteTextureLoader.getSprite(
+                        Sprite sp = SpriteTextureLoader.getSprite(
                             enabledNow ? "ui/special/special_buttonRed" : "ui/special/special_buttonGray");
+                        if (sp != null) toggle.Background.sprite = sp;
                         _onChanged?.Invoke();
                     });
                 }
                 else
                 {
-                    var dash = UiFactory.CreateLabel(row, "Dash", "-", 7, TextAnchor.MiddleCenter, UiFactory.TextMuted, 14f);
+                    var dash = UiFactory.CreateLabel(row, "Dash", "-", 7, TextAnchor.MiddleCenter, UiFactory.TextMuted, 16f);
                     var dle = dash.GetComponent<LayoutElement>();
                     dle.minWidth = 28f;
                     dle.preferredWidth = 28f;
@@ -131,18 +143,21 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
                 string nameText = ShortenFileName(layer.FileName);
                 Color nameColor = isIgnored ? UiFactory.TextMuted : UiFactory.TextPrimary;
-                var nameLbl = UiFactory.CreateLabel(row, "Name", nameText, 7, TextAnchor.MiddleLeft, nameColor, 14f);
+                var nameLbl = UiFactory.CreateLabel(row, "Name", nameText, 7, TextAnchor.MiddleLeft, nameColor, 16f);
                 nameLbl.horizontalOverflow = HorizontalWrapMode.Wrap;
                 nameLbl.GetComponent<LayoutElement>().flexibleWidth = 1f;
 
                 string badge = GetBadge(layer);
                 Color badgeColor = isIgnored ? UiFactory.TextMuted : (layer.Variant == LayerVariant.Data16Bit ? UiFactory.TextSuccess : UiFactory.AccentBlue);
-                var badgeLbl = UiFactory.CreateLabel(row, "Badge", badge, 6, TextAnchor.MiddleRight, badgeColor, 14f);
+                var badgeLbl = UiFactory.CreateLabel(row, "Badge", badge, 6, TextAnchor.MiddleRight, badgeColor, 16f);
                 var ble = badgeLbl.GetComponent<LayoutElement>();
                 ble.minWidth = 44f;
                 ble.preferredWidth = 48f;
                 ble.flexibleWidth = 0f;
             }
+
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_content);
+            if (_scrollRect != null) _scrollRect.verticalNormalizedPosition = 1f;
         }
 
         private static string GetBadge(DetectedLayer layer)

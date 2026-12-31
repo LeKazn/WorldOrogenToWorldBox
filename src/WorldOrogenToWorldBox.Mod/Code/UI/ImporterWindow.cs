@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using NeoModLoader.api;
+using NeoModLoader.General;
 using NeoModLoader.General.UI.Prefabs;
 using UnityEngine;
 using UnityEngine.UI;
@@ -20,6 +21,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
     {
         public const string WindowIdConst = "world_orogen_importer";
 
+        private RectTransform _rootRt;
         private TextInput _pathInput;
         private PreviewPanel _previewPanel;
         private LayerListPanel _layerListPanel;
@@ -48,32 +50,54 @@ namespace WorldOrogenToWorldBox.Mod.UI
             if (defaultScroll != null)
                 defaultScroll.gameObject.SetActive(false);
 
-            GameObject root = UiFactory.CreatePanel(BackgroundTransform, "ImporterRoot", UiFactory.PanelBgColor, true, 4f, 6);
-            RectTransform rootRt = root.GetComponent<RectTransform>();
-            rootRt.anchorMin = Vector2.zero;
-            rootRt.anchorMax = Vector2.one;
-            rootRt.offsetMin = new Vector2(12f, 12f);
-            rootRt.offsetMax = new Vector2(-12f, -20f);
+            // Disable WorldBox's stock scroll fade gradient so it never overlaps the bottom bar.
+            Transform gradient = BackgroundTransform.Find("Scrollgradient");
+            if (gradient != null)
+            {
+                foreach (Graphic graphic in gradient.GetComponentsInChildren<Graphic>(true))
+                    graphic.enabled = false;
+            }
+
+            GameObject root = UiFactory.CreatePanel(BackgroundTransform, "ImporterRoot", Color.clear, true, 5f, 6);
+            _rootRt = root.GetComponent<RectTransform>();
+            _rootRt.anchorMin = Vector2.zero;
+            _rootRt.anchorMax = Vector2.one;
+            _rootRt.offsetMin = new Vector2(12f, 12f);
+            _rootRt.offsetMax = new Vector2(-12f, -16f);
 
             // 1. Source selector toolbar
-            RectTransform toolbar = UiFactory.CreateRow(root.transform, "SourceToolbar", 20f, 3f);
-            UiFactory.CreateActionButton(toolbar, "PickFolder", UiFactory.SafeLoc("wo_btn_folder", "Folder"), OnPickFolder, 56f, 18f);
-            UiFactory.CreateActionButton(toolbar, "PickZip", UiFactory.SafeLoc("wo_btn_zip", "ZIP / PNG"), OnPickFile, 62f, 18f);
-            UiFactory.CreateActionButton(toolbar, "QuickImports", UiFactory.SafeLoc("wo_btn_imports", "Imports/"), OnCycleImportsFolder, 58f, 18f);
-            UiFactory.CreateActionButton(toolbar, "RecentBtn", UiFactory.SafeLoc("wo_btn_recent", "Recent"), OnCycleRecent, 52f, 18f);
-            _pathInput = UiFactory.CreateInputBox(toolbar, "PathInput", string.Empty, p => LoadSource(p), 240f, 18f);
-            UiFactory.CreateActionButton(toolbar, "LoadBtn", UiFactory.SafeLoc("wo_btn_load", "Load"), () => LoadSource(_pathInput.input.text), 48f, 18f, primary: true);
+            RectTransform toolbar = UiFactory.CreateRow(root.transform, "SourceToolbar", 22f, 4f);
+            UiFactory.CreateActionButton(toolbar, "PickFolder", UiFactory.SafeLoc("wo_btn_folder", "Folder"), OnPickFolder, 56f, 20f);
+            UiFactory.CreateActionButton(toolbar, "PickZip", UiFactory.SafeLoc("wo_btn_zip", "ZIP / PNG"), OnPickFile, 60f, 20f);
+            UiFactory.CreateActionButton(toolbar, "QuickImports", UiFactory.SafeLoc("wo_btn_imports", "Imports/"), OnCycleImportsFolder, 56f, 20f);
+            UiFactory.CreateActionButton(toolbar, "RecentBtn", UiFactory.SafeLoc("wo_btn_recent", "Recent"), OnCycleRecent, 58f, 20f);
+            _pathInput = UiFactory.CreateInputBox(
+                toolbar,
+                "PathInput",
+                string.Empty,
+                p => LoadSource(p),
+                220f,
+                20f,
+                UiFactory.SafeLoc("wo_path_placeholder", "Path to folder, .zip, or .png..."));
+            UiFactory.CreateActionButton(toolbar, "LoadBtn", UiFactory.SafeLoc("wo_btn_load", "Load"), () => LoadSource(_pathInput.input.text), 54f, 20f, primary: true);
 
             // 2. Main two-column body
-            RectTransform bodyRow = UiFactory.CreateRow(root.transform, "BodyColumns", 236f, 6f);
-            bodyRow.GetComponent<LayoutElement>().flexibleHeight = 1f;
-            bodyRow.GetComponent<HorizontalLayoutGroup>().childForceExpandWidth = false;
-            bodyRow.GetComponent<HorizontalLayoutGroup>().childForceExpandHeight = true;
+            RectTransform bodyRow = UiFactory.CreateRow(root.transform, "BodyColumns", 248f, 6f);
+            var bodyLe = bodyRow.GetComponent<LayoutElement>();
+            bodyLe.minHeight = 180f;
+            bodyLe.preferredHeight = 250f;
+            bodyLe.flexibleHeight = 1f;
+            bodyLe.flexibleWidth = 1f;
+            var bodyHl = bodyRow.GetComponent<HorizontalLayoutGroup>();
+            bodyHl.childControlWidth = true;
+            bodyHl.childControlHeight = true;
+            bodyHl.childForceExpandWidth = false;
+            bodyHl.childForceExpandHeight = true;
 
-            GameObject leftCol = UiFactory.CreatePanel(bodyRow, "LeftColumn", Color.clear, true, 4f, 0);
+            GameObject leftCol = UiFactory.CreatePanel(bodyRow, "LeftColumn", Color.clear, true, 5f, 0);
             var leftLe = leftCol.AddComponent<LayoutElement>();
-            leftLe.minWidth = 240f;
-            leftLe.preferredWidth = 265f;
+            leftLe.minWidth = 256f;
+            leftLe.preferredWidth = 256f;
             leftLe.flexibleWidth = 0f;
             leftLe.flexibleHeight = 1f;
 
@@ -93,33 +117,67 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             GameObject barBg = new GameObject("ProgressBarBg", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             barBg.transform.SetParent(bottomRow, false);
-            barBg.GetComponent<Image>().color = new Color(0.05f, 0.06f, 0.09f, 0.95f);
+            var barBgImg = barBg.GetComponent<Image>();
+            Sprite barBgSprite = SpriteTextureLoader.getSprite("ui/special/darkInputFieldEmpty");
+            if (barBgSprite != null)
+            {
+                barBgImg.sprite = barBgSprite;
+                barBgImg.type = Image.Type.Sliced;
+                barBgImg.color = Color.white;
+            }
+            else
+            {
+                barBgImg.color = new Color(0.05f, 0.06f, 0.09f, 0.95f);
+            }
             var barLe = barBg.GetComponent<LayoutElement>();
             barLe.minWidth = 180f;
-            barLe.preferredHeight = 18f;
+            barLe.minHeight = 20f;
+            barLe.preferredHeight = 20f;
             barLe.flexibleWidth = 1f;
+            barLe.flexibleHeight = 0f;
 
             GameObject fillGo = new GameObject("Fill", typeof(RectTransform), typeof(Image));
             fillGo.transform.SetParent(barBg.transform, false);
             _progressFill = fillGo.GetComponent<Image>();
+            Sprite fillSprite = SpriteTextureLoader.getSprite("ui/special/windowBar");
+            if (fillSprite != null)
+            {
+                _progressFill.sprite = fillSprite;
+                _progressFill.type = Image.Type.Sliced;
+            }
             _progressFill.color = UiFactory.AccentBlue;
+            _progressFill.raycastTarget = false;
+            _progressFill.enabled = false;
             RectTransform fillRt = fillGo.GetComponent<RectTransform>();
             fillRt.anchorMin = Vector2.zero;
             fillRt.anchorMax = new Vector2(0f, 1f);
-            fillRt.offsetMin = new Vector2(1f, 1f);
-            fillRt.offsetMax = new Vector2(-1f, -1f);
+            fillRt.offsetMin = new Vector2(2f, 2f);
+            fillRt.offsetMax = new Vector2(-2f, -2f);
 
-            _statusText = UiFactory.CreateLabel(barBg.transform, "StatusText", UiFactory.SafeLoc("wo_status_ready", "Ready."), 7, TextAnchor.MiddleCenter, UiFactory.TextPrimary, 16f);
-            RectTransform stRt = _statusText.GetComponent<RectTransform>();
+            _statusText = OT.CreateText(barBg.transform, "StatusText", 7, TextAnchor.MiddleCenter, UiFactory.TextPrimary);
+            _statusText.text = UiFactory.SafeLoc("wo_status_ready", "Ready.");
+            _statusText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _statusText.verticalOverflow = VerticalWrapMode.Truncate;
+            RectTransform stRt = _statusText.rectTransform;
             stRt.anchorMin = Vector2.zero;
             stRt.anchorMax = Vector2.one;
-            stRt.offsetMin = new Vector2(4f, 0f);
-            stRt.offsetMax = new Vector2(-4f, 0f);
+            stRt.offsetMin = new Vector2(6f, 0f);
+            stRt.offsetMax = new Vector2(-6f, 0f);
 
-            UiFactory.CreateActionButton(bottomRow, "PreviewBtn", UiFactory.SafeLoc("wo_btn_preview", "Preview"), () => _previewPanel?.ScheduleRefresh(true), 58f, 18f);
-            _cancelBtn = UiFactory.CreateActionButton(bottomRow, "CancelBtn", UiFactory.SafeLoc("wo_btn_cancel", "Cancel"), OnCancelClicked, 56f, 18f);
-            _generateBtn = UiFactory.CreateActionButton(bottomRow, "GenerateBtn", UiFactory.SafeLoc("wo_btn_generate", "Generate World"), OnGenerateClicked, 88f, 18f, primary: true);
+            UiFactory.CreateActionButton(bottomRow, "PreviewBtn", UiFactory.SafeLoc("wo_btn_preview", "Preview"), () => _previewPanel?.ScheduleRefresh(true), 64f, 20f);
+            _cancelBtn = UiFactory.CreateActionButton(bottomRow, "CancelBtn", UiFactory.SafeLoc("wo_btn_cancel", "Cancel"), OnCancelClicked, 60f, 20f);
+            _generateBtn = UiFactory.CreateActionButton(bottomRow, "GenerateBtn", UiFactory.SafeLoc("wo_btn_generate", "Generate World"), OnGenerateClicked, 92f, 20f, primary: true);
             SetBusyUi(false);
+
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_rootRt);
+        }
+
+        private void OnEnable()
+        {
+            if (Initialized && _rootRt != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(_rootRt);
+            }
         }
 
         private void Update()
@@ -306,8 +364,8 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
         private void SetBusyUi(bool busy)
         {
-            if (_generateBtn?.Button != null) _generateBtn.Button.interactable = !busy;
-            if (_cancelBtn?.Button != null) _cancelBtn.Button.interactable = busy;
+            _generateBtn?.SetInteractable(!busy);
+            _cancelBtn?.SetInteractable(busy);
         }
 
         private void SetProgress(float fraction, string message)
@@ -318,6 +376,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             if (_progressFill != null)
             {
+                _progressFill.enabled = clamped > 0.001f;
                 RectTransform rt = _progressFill.rectTransform;
                 rt.anchorMax = new Vector2(clamped, 1f);
             }
