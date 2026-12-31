@@ -23,7 +23,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 # 1. Locate ilspycmd
-$ilspy = (Get-Command ilspycmd -ErrorAction SilentlyContinue)?.Source
+$ilspyCmd = Get-Command ilspycmd -ErrorAction SilentlyContinue
+$ilspy = if ($ilspyCmd) { $ilspyCmd.Source } else { $null }
 if (-not $ilspy) {
     $fallbackIlspy = Join-Path $env:USERPROFILE ".dotnet\tools\ilspycmd.exe"
     if (Test-Path $fallbackIlspy) {
@@ -82,9 +83,16 @@ function Inspect-Type([string]$title, [string]$typeName, [string]$pattern, [stri
     Add-Line "[$title] Type: $typeName"
     Add-Line "------------------------------------------------------------"
     try {
-        $src = & $ilspy -t $typeName $dll 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            Add-Line "WARNING: Failed to decompile $typeName ($LASTEXITCODE)"
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $src = & $ilspy -t $typeName $dll 2>&1
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($exitCode -ne 0) {
+            Add-Line "WARNING: Failed to decompile $typeName ($exitCode)"
             return
         }
         $matches = $src | Select-String -Pattern $pattern -Context 0, 2
