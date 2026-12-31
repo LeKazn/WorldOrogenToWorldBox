@@ -1,0 +1,32 @@
+# .NET / MSBuild build outputs
+bin/
+obj/
+out/
+publish/
+artifacts/
+
+# IDE & Editor files
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+*.DotSettings.user
+
+# Test & coverage outputs
+TestResults/
+coverage/
+*.trx
+*.coverage
+
+# Scratch & generated map artifacts in repo root
+/*.wbox
+/*.zip
+/*.png
+!src/**/icon.png
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

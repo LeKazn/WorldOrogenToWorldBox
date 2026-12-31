@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <Authors>LeKazn</Authors>
+    <Version>0.1.0</Version>
+    <Company>LeKazn</Company>
+    <Product>WorldOrogenToWorldBox</Product>
+  </PropertyGroup>
+</Project>
