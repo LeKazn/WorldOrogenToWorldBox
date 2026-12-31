@@ -36,8 +36,9 @@ namespace WorldOrogenCore.Output
             ["soil_high:desert_high"] = (0xE1, 0xBA, 0x5A),
             ["soil_low:birch_low"] = (0x93, 0xCF, 0x3A),
             ["soil_high:birch_high"] = (0x76, 0xAC, 0x2B),
-            ["soil_low:mapple_low"] = (0xB5, 0x7F, 0x22),
-            ["soil_high:mapple_high"] = (0xA7, 0x59, 0x24),
+            ["soil_low:maple_low"] = (0xB5, 0x7F, 0x22),
+            ["soil_high:maple_high"] = (0xA7, 0x59, 0x24),
+            ["mountains:snow_block"] = (0xE8, 0xF0, 0xF2),
             ["soil_low:swamp_low"] = (0x4D, 0x48, 0x3E),
             ["soil_high:swamp_high"] = (0x45, 0x3E, 0x34),
             ["soil_low:permafrost_low"] = (0x99, 0xBC, 0xDB),
@@ -76,7 +77,7 @@ namespace WorldOrogenCore.Output
                 }
 
                 // Slight frosty tint if frozen water/land isn't already using a frozen/snow palette entry.
-                if (blueprint.FrozenMask[i] && tileId != "deep_ocean:ice" && tileId != "summit:snow_summit" && tileId != "hills:snow_hills" && tileId != "sand:snow_sand")
+                if (blueprint.FrozenMask[i] && tileId != "deep_ocean:ice" && tileId != "summit:snow_summit" && tileId != "hills:snow_hills" && tileId != "sand:snow_sand" && tileId != "mountains:snow_block")
                 {
                     c = (
                         (byte)(c.R * 0.72 + 0xE0 * 0.28),

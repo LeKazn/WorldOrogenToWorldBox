@@ -1,0 +1,85 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>WorldOrogenToWorldBox</AssemblyName>
+    <RootNamespace>WorldOrogenToWorldBox.Mod</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+
+    <!-- WorldBox Steam install directory. Override via WORLDBOX_DIR env var or -p:GameDir=... -->
+    <GameDir Condition="'$(GameDir)' == '' and '$(WORLDBOX_DIR)' != ''">$(WORLDBOX_DIR)</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\worldbox</GameDir>
+    <ManagedDir>$(GameDir)\worldbox_Data\Managed</ManagedDir>
+    <ModsLoaderDir>$(GameDir)\worldbox_Data\StreamingAssets\mods</ModsLoaderDir>
+  </PropertyGroup>
+
+  <Target Name="CheckWorldBoxAssemblies" BeforeTargets="BeforeResolveReferences">
+    <Error Condition="!Exists('$(ModsLoaderDir)\NeoModLoader.dll')"
+           Text="NeoModLoader.dll not found at '$(ModsLoaderDir)\NeoModLoader.dll'. Set WORLDBOX_DIR or pass -p:GameDir=... and install NeoModLoader into worldbox_Data\StreamingAssets\mods." />
+    <Error Condition="!Exists('$(ModsLoaderDir)\NML\Assembly-CSharp-Publicized.dll')"
+           Text="Assembly-CSharp-Publicized.dll not found at '$(ModsLoaderDir)\NML\Assembly-CSharp-Publicized.dll'. Launch WorldBox once with NeoModLoader and Experimental Mode enabled so NML generates publicized assemblies." />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WorldOrogenCore\WorldOrogenCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="NeoModLoader">
+      <HintPath>$(ModsLoaderDir)\NeoModLoader.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(ModsLoaderDir)\NML\Assemblies\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(ModsLoaderDir)\NML\Assembly-CSharp-Publicized.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(ManagedDir)\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ManagedDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(ManagedDir)\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(ManagedDir)\UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(ManagedDir)\UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(ManagedDir)\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.ImageConversionModule">
+      <HintPath>$(ManagedDir)\UnityEngine.ImageConversionModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="icon.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Locales\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

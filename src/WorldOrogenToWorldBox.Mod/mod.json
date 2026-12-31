@@ -1,0 +1,8 @@
+{
+  "name": "WorldOrogenToWorldBox",
+  "author": "LeKazn",
+  "version": "0.1.0",
+  "description": "Import equirectangular World Orogen exports (folder, ZIP, or PNG) into custom-sized, 100% vanilla-compatible WorldBox worlds.",
+  "iconPath": "icon.png",
+  "RepoUrl": "https://github.com/LeKazn/WorldOrogenToWorldBox"
+}

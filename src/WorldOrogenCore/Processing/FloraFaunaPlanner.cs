@@ -119,7 +119,7 @@ namespace WorldOrogenCore.Processing
             "jungle" => 0.95f,
             "grass" => 0.55f,
             "birch" => 0.65f,
-            "mapple" => 0.65f,
+            "maple" => 0.65f,
             "swamp" => 0.55f,
             "flower" => 0.60f,
             "clover" => 0.60f,
@@ -157,7 +157,7 @@ namespace WorldOrogenCore.Processing
                 "desert" => new[] { "scorpion", "snake", "cat" },
                 "permafrost" => new[] { "penguin", "wolf", "bear" },
                 "swamp" => new[] { "frog", "turtle", "snake" },
-                "birch" or "mapple" => new[] { "rabbit", "fox", "wolf", "sheep" },
+                "birch" or "maple" => new[] { "rabbit", "fox", "wolf", "sheep" },
                 "rocklands" => new[] { "wolf", "sheep", "bear" },
                 "grass" or "flower" or "clover" => new[] { "sheep", "rabbit", "cow", "chicken" },
                 _ => Array.Empty<string>()

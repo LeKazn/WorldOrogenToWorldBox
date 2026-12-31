@@ -22,16 +22,16 @@ namespace WorldOrogenCore.Tests
             Assert.Equal("permafrost", BiomeClassifier.MapKoppenCode("ET", null, null, null, 0.2f, false, 0.5f, realistic));
             Assert.Equal("permafrost", BiomeClassifier.MapKoppenCode("EF", null, null, null, 0.2f, false, 0.5f, realistic));
 
-            // Confirm double-p "mapple" spelling!
-            Assert.Equal("mapple", BiomeClassifier.MapKoppenCode("Dfb", null, null, null, 0.4f, false, 0.9f, realistic));
+            // Verified in WorldBox 0.51.2 Assembly-CSharp.dll: single-p "maple" spelling!
+            Assert.Equal("maple", BiomeClassifier.MapKoppenCode("Dfb", null, null, null, 0.4f, false, 0.9f, realistic));
             Assert.Equal("birch", BiomeClassifier.MapKoppenCode("Dfb", null, null, null, 0.4f, false, 0.2f, realistic));
         }
 
         [Fact]
-        public void HighElevationWithSnow_ProducesSnowSummitAndPolarPermafrostFrozen()
+        public void HighElevationWithSnow_ProducesSnowSummitSnowBlockAndPolarPermafrostFrozen()
         {
             const int w = 4, h = 2;
-            float[] elev = { 6.0f, 0.5f, 0.5f, -4.0f, 0.5f, 0.5f, 0.5f, 0.5f };
+            float[] elev = { 6.0f, 0.5f, 0.5f, -4.0f, 4.3f, 3.8f, 0.5f, 0.5f };
             var terrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, new ImportSettings { BeachWidthTiles = 0 });
             byte[] koppen = { 30 /* EF */, 30 /* EF */, 1 /* Af */, 0, 18 /* Dfb */, 9 /* Cfb */, 9, 9 };
 
@@ -46,6 +46,10 @@ namespace WorldOrogenCore.Tests
             Assert.Equal("soil_low:jungle_low", biomes.TileIds[2]);
             Assert.False(biomes.FrozenMask[2]);
             Assert.Equal("deep_ocean", biomes.TileIds[3]);
+            Assert.Equal("mountains:snow_block", biomes.TileIds[4]);
+            Assert.True(biomes.FrozenMask[4]);
+            Assert.Equal("mountains", biomes.TileIds[5]);
+            Assert.False(biomes.FrozenMask[5]);
         }
 
         [Fact]

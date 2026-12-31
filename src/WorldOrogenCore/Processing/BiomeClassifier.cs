@@ -19,7 +19,7 @@ namespace WorldOrogenCore.Processing
 
     /// <summary>
     /// Maps World Orogen climate/biome/ice/geology layers into authentic WorldBox 0.51.2 tiles & top tiles.
-    /// Note: WorldBox 0.51.2 spells the Maple biome with double 'p' ("mapple_low" / "mapple_high").
+    /// Note: Verified against WorldBox 0.51.2 TopTileLibrary/BiomeLibrary: Maple uses single 'p' ("maple_low" / "maple_high").
     /// Polar regions (ET/EF/ice-sheet) map to "permafrost_low"/"permafrost_high" so they do not melt in Age of Hope.
     /// </summary>
     public static class BiomeClassifier
@@ -108,9 +108,10 @@ namespace WorldOrogenCore.Processing
 
                     if (baseTile == "mountains")
                     {
-                        tileIds[i] = "mountains";
-                        biomeIds[i] = isSnowy ? "snow" : "mountain";
-                        frozen[i] = isPolarIce && snow >= 0.5f;
+                        bool mtnSnow = isPolarIce || snow >= 0.55f || elev >= settings.SnowLineKm + settings.SeaLevelOffsetKm;
+                        tileIds[i] = mtnSnow ? "mountains:snow_block" : "mountains";
+                        biomeIds[i] = mtnSnow ? "snow" : "mountain";
+                        frozen[i] = mtnSnow;
                         continue;
                     }
 
@@ -225,7 +226,7 @@ namespace WorldOrogenCore.Processing
                 if (t >= 20f && p >= 130f) return "jungle";
                 if (t >= 18f) return "savanna";
                 if (t < 6f) return "birch";
-                if (t < 11f) return noise < 0.55f ? "birch" : "mapple";
+                if (t < 11f) return noise < 0.55f ? "birch" : "maple";
                 if (p >= 220f && elevKm < 0.35f) return "swamp";
                 if (settings.EnableThematicBiomes && ar >= 1.2f && ar <= 2.4f && noise > 0.72f)
                     return noise > 0.86f ? "clover" : "flower";
@@ -247,7 +248,7 @@ namespace WorldOrogenCore.Processing
                 if (greenness >= 0.40f)
                 {
                     double latDist = Math.Abs((y / (double)Math.Max(1, h - 1)) - 0.5) * 2.0;
-                    if (latDist > 0.68) return noise < 0.6f ? "birch" : "mapple";
+                    if (latDist > 0.68) return noise < 0.6f ? "birch" : "maple";
                     return "grass";
                 }
                 return "savanna";
@@ -311,8 +312,8 @@ namespace WorldOrogenCore.Processing
                 case "Dsb":
                 case "Dwa":
                 case "Dwb":
-                    // WorldBox internal spelling is double-'p': mapple_low / mapple_high
-                    return noise01 < 0.55f ? "birch" : "mapple";
+                    // Verified in WorldBox 0.51.2 TopTileLibrary: single-'p' maple_low / maple_high
+                    return noise01 < 0.55f ? "birch" : "maple";
 
                 case "Dfc":
                 case "Dsc":
@@ -344,7 +345,7 @@ namespace WorldOrogenCore.Processing
 
         private static float DeterministicNoise01(int x, int y, int seed)
         {
-            // Smooth-ish value hash blended over 4x4 cell blocks so birch/mapple borders look organic rather than noisy.
+            // Smooth-ish value hash blended over 4x4 cell blocks so birch/maple borders look organic rather than noisy.
             int gx = x >> 2;
             int gy = y >> 2;
             float fx = (x & 3) / 4f;
