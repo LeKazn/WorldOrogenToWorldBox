@@ -81,5 +81,67 @@ namespace WorldOrogenCore.Tests
 
             Assert.Equal(0, diagonalBreaks);
         }
+
+        [Fact]
+        public void DenseTributaryBasin_AtPreviewScale_DoesNotFloodContinent()
+        {
+            // Synthetic 1024x512 RGBA rivers layer downscaled 8x to 128x64:
+            // - Dense grid of strength-1 faint tributaries (alpha=128) across the entire continent
+            // - One strong major trunk river (2px wide, alpha=235) cutting across the basin
+            const int sw = 1024, sh = 512;
+            const int dw = 128, dh = 64;
+            byte[] rgba = new byte[sw * sh * 4];
+
+            // Faint strength-1 tributaries every 8 px horizontally and vertically (1 pixel per tile)
+            for (int y = 0; y < sh; y++)
+            {
+                for (int x = 0; x < sw; x++)
+                {
+                    if ((x % 8 == 3) || (y % 8 == 3))
+                    {
+                        int o = (y * sw + x) * 4;
+                        rgba[o] = 30; rgba[o + 1] = 90; rgba[o + 2] = 210; rgba[o + 3] = 128;
+                    }
+                }
+            }
+
+            // Strong major trunk river horizontally across y=256..257 from x=120..880 (alpha=235)
+            for (int x = 120; x <= 880; x++)
+            {
+                for (int dy = 0; dy < 2; dy++)
+                {
+                    int o = ((256 + dy) * sw + x) * 4;
+                    rgba[o] = 30; rgba[o + 1] = 90; rgba[o + 2] = 210; rgba[o + 3] = 235;
+                }
+            }
+
+            byte[] png = PngEncoder.EncodeRgba8(sw, sh, rgba);
+            var settings = new ImportSettings
+            {
+                WidthChunks = 2,
+                HeightChunks = 1,
+                RiverDetail = 0.5f,
+                MaxRiverWidthTiles = 3
+            };
+
+            RiverCellMetrics[] metrics;
+            using (var ms = new MemoryStream(png))
+                metrics = BandedResampler.ResampleRiverMetrics(ms, dw, dh, settings);
+
+            bool[] isLand = new bool[dw * dh];
+            float[] elev = new float[dw * dh];
+            for (int i = 0; i < isLand.Length; i++)
+            {
+                isLand[i] = true;
+                elev[i] = 0.5f;
+            }
+
+            var result = RiverConnectivityEngine.Process(metrics, isLand, elev, dw, dh, settings);
+            int totalWater = result.RiverTileCount + result.LakeTileCount;
+
+            Assert.True(result.RiverTileCount >= 15, $"Expected strong trunk river to survive, got {result.RiverTileCount} tiles.");
+            Assert.True(totalWater < isLand.Length * 0.15, $"Tributary basin flooded continent: {totalWater}/{isLand.Length} tiles became water.");
+            Assert.Equal(0, result.LakeTileCount);
+        }
     }
 }

@@ -51,32 +51,36 @@ namespace WorldOrogenCore.Processing
             var isLakeMask = new bool[total];
 
             float detail = Math.Max(0f, Math.Min(1f, settings.RiverDetail));
-            // Lower detail => stricter threshold (only biggest trunks); higher detail => keep thin tributaries.
-            float minAlpha = 0.72f - detail * 0.56f;      // 0.72 (low) .. 0.16 (high)
-            float minScore = 0.24f - detail * 0.22f;      // 0.24 (low) .. 0.02 (high)
+            if (detail <= 0.001f)
+            {
+                return new RiverNetworkResult(new RiverTileKind[total], new bool[total], 0, 0);
+            }
+
+            // Calibrated to World Orogen STRENGTH_ALPHA = [0.35, 0.50, 0.65, 0.80, 0.92] and opaque lake alpha=255.
+            // Lower detail => stricter thresholds (only major trunks); higher detail => more tributaries.
+            float minAlpha = 0.90f - detail * 0.42f;      // 0.69 at default 0.5, 0.48 at 1.0
+            float minFrac = 0.065f - detail * 0.045f;     // 0.0425 at default 0.5, 0.020 at 1.0
+            int maxW = Math.Max(1, Math.Min(3, settings.MaxRiverWidthTiles));
 
             // Step 1: Identify candidate inland water cells from resampled metrics.
             for (int i = 0; i < total; i++)
             {
                 if (!isLand[i]) continue;
                 RiverCellMetrics m = metrics[i];
-                if (m.MaxAlpha <= 0f) continue;
+                if (m.MaxAlpha <= 0f || m.WaterPixelFraction <= 0f) continue;
 
-                float effectiveScore = m.MaxAlpha * Math.Max(m.WaterPixelFraction, 0.08f);
-                // Keep thin 1px rivers if their alpha is very strong even when sub-pixel fraction is tiny.
-                bool strongThinLine = m.MaxAlpha >= Math.Max(0.45f, minAlpha) && m.WaterPixelFraction > 0f;
-                bool lakePixel = m.LakeWeight >= 0.45f && m.WaterPixelFraction >= 0.25f;
+                bool lakePixel = m.LakeWeight >= 0.45f && m.WaterPixelFraction >= 0.38f;
+                bool riverPixel = m.MaxAlpha >= minAlpha && m.WaterPixelFraction >= minFrac;
 
-                if (lakePixel || strongThinLine || effectiveScore >= minScore)
+                if (lakePixel || riverPixel)
                 {
                     rawWater[i] = true;
                     isLakeMask[i] = lakePixel;
 
-                    // Discharge tier 1..MaxRiverWidthTiles
-                    int maxW = Math.Max(1, Math.Min(3, settings.MaxRiverWidthTiles));
-                    if (m.WaterPixelFraction >= 0.55f && maxW >= 3)
+                    // Discharge tier 1..MaxRiverWidthTiles (widen only very strong, wide trunks)
+                    if (m.MaxAlpha >= 0.85f && m.WaterPixelFraction >= 0.72f && maxW >= 3)
                         riverStrength[i] = 3;
-                    else if (m.WaterPixelFraction >= 0.28f && maxW >= 2)
+                    else if (m.MaxAlpha >= 0.82f && m.WaterPixelFraction >= 0.45f && maxW >= 2)
                         riverStrength[i] = 2;
                     else
                         riverStrength[i] = 1;
@@ -98,6 +102,7 @@ namespace WorldOrogenCore.Processing
                 visited[i] = true;
                 int maxDist = 0;
                 int lakeWeightHits = 0;
+                float fracSum = 0f;
 
                 while (queue.Count > 0)
                 {
@@ -105,6 +110,7 @@ namespace WorldOrogenCore.Processing
                     comp.Add(cur);
                     if (dist[cur] > maxDist) maxDist = dist[cur];
                     if (isLakeMask[cur]) lakeWeightHits++;
+                    fracSum += metrics[cur].WaterPixelFraction;
 
                     int cx = cur % width;
                     int cy = cur / width;
@@ -127,29 +133,17 @@ namespace WorldOrogenCore.Processing
                     }
                 }
 
-                int minX = width, maxX = 0, minY = height, maxY = 0;
-                foreach (int idx in comp)
-                {
-                    int x = idx % width;
-                    int y = idx / width;
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
-                int maxSpan = Math.Max(1, Math.Max(maxX - minX + 1, maxY - minY + 1));
-                bool isCompact = (comp.Count / (double)maxSpan) >= 2.6;
-
+                float meanFrac = comp.Count > 0 ? fracSum / comp.Count : 0f;
                 bool componentIsLake =
-                    (maxDist >= 3 && comp.Count >= 9) ||
-                    (lakeWeightHits >= Math.Max(4, comp.Count / 2) && comp.Count >= 5) ||
-                    (maxDist >= 2 && comp.Count >= 6 && isCompact);
+                    (lakeWeightHits >= Math.Max(3, comp.Count / 3) && comp.Count >= 4) ||
+                    (maxDist >= 3 && comp.Count >= 16 && meanFrac >= 0.55f);
+
                 if (componentIsLake)
                 {
                     foreach (int idx in comp)
                     {
-                        if (isLakeMask[idx] || dist[idx] >= 2)
-                            waterKind[idx] = dist[idx] >= 3 ? RiverTileKind.LakeDeep : RiverTileKind.LakeShallow;
+                        if (isLakeMask[idx] || (dist[idx] >= 2 && meanFrac >= 0.55f))
+                            waterKind[idx] = (dist[idx] >= 3 && meanFrac >= 0.55f) ? RiverTileKind.LakeDeep : RiverTileKind.LakeShallow;
                         else
                             waterKind[idx] = RiverTileKind.RiverShallow;
                     }
@@ -261,6 +255,16 @@ namespace WorldOrogenCore.Processing
                                 int my = y + Math.Sign(dy);
                                 int mid = my * width + mx;
                                 if (!isLand[mid] || waterKind[mid] != RiverTileKind.None) continue;
+
+                                int midWaterNeighbors = 0;
+                                for (int mk = 0; mk < 4; mk++)
+                                {
+                                    int mnx = mx + Dx4[mk];
+                                    int mny = my + Dy4[mk];
+                                    if (mnx >= 0 && mnx < width && mny >= 0 && mny < height && IsWaterOrOcean(mny * width + mnx, waterKind, isLand))
+                                        midWaterNeighbors++;
+                                }
+                                if (midWaterNeighbors >= 3) continue;
 
                                 float score = elevationKm[mid] + (elevationKm[target] - elevationKm[idx]) * 0.5f;
                                 if (score < bestScore)

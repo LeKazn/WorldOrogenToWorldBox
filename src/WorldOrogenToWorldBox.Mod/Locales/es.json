@@ -69,5 +69,11 @@
   "wo_status_cancelled": "Importación cancelada.",
   "wo_err_invalid_size": "Tamaño inválido: chunks x 64 debe ser estrictamente menor al origen.",
   "wo_err_non_equirect": "La proyección no es equirrectangular.",
-  "wo_err_no_layers": "No se encontraron capas representables de World Orogen."
+  "wo_err_no_layers": "No se encontraron capas representables de World Orogen.",
+  "wo_prev_relief": "Relieve...",
+  "wo_prev_rivers": "Ríos...",
+  "wo_prev_biomes": "Biomas...",
+  "wo_prev_ice": "Hielo y nieve...",
+  "wo_prev_minerals": "Minerales...",
+  "wo_prev_updating": "Actualizando..."
 }

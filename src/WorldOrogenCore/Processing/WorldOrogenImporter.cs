@@ -67,7 +67,7 @@ namespace WorldOrogenCore.Processing
                     stats.IgnoredLayersSummary.Add($"{ign.FileName} ({ign.Kind})");
 
                 // ── 1. Relief layers ──
-                float[]? heightmapKm = null;
+                HeightmapResampleResult? heightmapRes = null;
                 float[]? landHeightKm = null;
                 float[]? landHeightFrac = null;
                 float[]? landMask01 = null;
@@ -85,10 +85,22 @@ namespace WorldOrogenCore.Processing
                     progress?.Report(new ImportProgress(0.10f, $"Reading {hmLayer.FileName}..."));
                     using (var s = source.OpenEntry(hmLayer.RelativePath))
                     {
-                        heightmapKm = BandedResampler.ResampleContinuousScalar(
-                            s, w, h, hmLayer.EffectiveScale ?? OrogenLayerCatalog.HeightmapScale, settings, false, null, ct);
+                        heightmapRes = BandedResampler.ResampleHeightmap(
+                            s, w, h, hmLayer.EffectiveScale ?? OrogenLayerCatalog.HeightmapScale, settings, null, ct);
                     }
                     stats.ActiveLayersSummary.Add($"Relief: {hmLayer.FileName} ({hmLayer.Variant})");
+
+                    if (lmLayer != null && Math.Abs(settings.SeaLevelOffsetKm) < 0.0005)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        progress?.Report(new ImportProgress(0.13f, $"Reading {lmLayer.FileName}..."));
+                        using (var s = source.OpenEntry(lmLayer.RelativePath))
+                        {
+                            landMask01 = BandedResampler.ResampleContinuousScalar(
+                                s, w, h, OrogenLayerCatalog.UnitFractionScale, settings, false, null, ct);
+                        }
+                        stats.ActiveLayersSummary.Add($"Coast mask: {lmLayer.FileName} ({lmLayer.Variant})");
+                    }
                 }
                 else if (lhmLayer != null)
                 {
@@ -116,7 +128,7 @@ namespace WorldOrogenCore.Processing
 
                 // ColorMap fallback if no Data relief layer exists (also captures river hints)
                 RiverCellMetrics[]? riverMetrics = null;
-                if (heightmapKm == null && landHeightKm == null && landMask01 == null && cmLayer != null)
+                if (heightmapRes == null && landHeightKm == null && landMask01 == null && cmLayer != null)
                 {
                     ct.ThrowIfCancellationRequested();
                     progress?.Report(new ImportProgress(0.15f, $"Reading {cmLayer.FileName}..."));
@@ -176,7 +188,7 @@ namespace WorldOrogenCore.Processing
                     koppenIndices = res.Classes;
                     stats.ActiveLayersSummary.Add($"Biomes: {koppenLayer.FileName} ({koppenLayer.Variant})");
 
-                    if (heightmapKm == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
+                    if (heightmapRes == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
                     {
                         fallbackIsLand = new bool[total];
                         for (int i = 0; i < total; i++) fallbackIsLand[i] = res.SeaFraction[i] < 0.55f;
@@ -193,7 +205,7 @@ namespace WorldOrogenCore.Processing
                         satelliteRgb = BandedResampler.ResampleRgbMean(s, w, h, settings, ct);
                     stats.ActiveLayersSummary.Add($"Satellite: {satLayer.FileName} ({satLayer.Season})");
 
-                    if (heightmapKm == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
+                    if (heightmapRes == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
                     {
                         fallbackIsLand = new bool[total];
                         for (int i = 0; i < total; i++)
@@ -249,7 +261,7 @@ namespace WorldOrogenCore.Processing
                     rockIndices = res.Classes;
                     stats.ActiveLayersSummary.Add($"Rocks: {rockLayer.FileName} ({rockLayer.Variant})");
 
-                    if (heightmapKm == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
+                    if (heightmapRes == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
                     {
                         fallbackIsLand = new bool[total];
                         for (int i = 0; i < total; i++) fallbackIsLand[i] = res.SeaFraction[i] < 0.55f;
@@ -331,7 +343,7 @@ namespace WorldOrogenCore.Processing
                 ct.ThrowIfCancellationRequested();
                 progress?.Report(new ImportProgress(0.84f, "Classifying terrain and rivers..."));
                 var terrain = TerrainClassifier.Classify(
-                    w, h, heightmapKm, landHeightKm, landHeightFrac, landMask01, fallbackIsLand, fallbackElevKm, riverMetrics, settings);
+                    w, h, null, landHeightKm, landHeightFrac, landMask01, fallbackIsLand, fallbackElevKm, riverMetrics, settings, heightmapRes);
 
                 float[] gemHotspots = DepositClassifier.BuildGemHotspots(total, depositMasks);
 

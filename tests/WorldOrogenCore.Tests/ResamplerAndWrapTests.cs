@@ -95,5 +95,78 @@ namespace WorldOrogenCore.Tests
             Assert.InRange(elev[0], 8.9f, 9.01f);
             Assert.Equal(0.25f, landFrac[0], 2);
         }
+
+        [Fact]
+        public void HeightmapResampling_CoastalTileMostlyLand_StaysLandDespiteDeepOceanNeighbor()
+        {
+            // 16x8 heightmap where each 4x4 block covers one 4x2 tile.
+            // Top-left 4x4 block: 11 land pixels (+0.15 km) and 5 deep-ocean pixels (-4.5 km).
+            // Linear signed mean would be -1.30 km (flooded!), whereas majority-vote keeps it land (+0.15 km).
+            const int sw = 16, sh = 8;
+            ushort[] h16 = new ushort[sw * sh];
+            ushort landRaw = EncodeHeightKm(0.15);
+            ushort deepRaw = EncodeHeightKm(-4.5);
+
+            for (int i = 0; i < h16.Length; i++) h16[i] = deepRaw;
+            int placed = 0;
+            for (int y = 0; y < 4; y++)
+            {
+                for (int x = 0; x < 4; x++)
+                {
+                    if (placed < 11)
+                    {
+                        h16[y * sw + x] = landRaw;
+                        placed++;
+                    }
+                }
+            }
+
+            byte[] png = PngEncoder.EncodeGray16(sw, sh, h16);
+            var settings = new ImportSettings { WidthChunks = 1, HeightChunks = 1, BeachWidthTiles = 0 };
+            HeightmapResampleResult hm;
+            using (var ms = new MemoryStream(png))
+                hm = BandedResampler.ResampleHeightmap(ms, 4, 2, OrogenLayerCatalog.HeightmapScale, settings);
+
+            Assert.True(hm.LandFraction[0] > 0.65f, $"Expected majority land fraction, got {hm.LandFraction[0]}");
+            Assert.True(hm.ElevationKm[0] > 0.1f, $"Expected positive land elevation, got {hm.ElevationKm[0]}");
+
+            TerrainGrid terrain = TerrainClassifier.Classify(4, 2, null, null, null, null, null, null, null, settings, hm);
+            Assert.True(terrain.IsLand[0]);
+            Assert.NotEqual("deep_ocean", terrain.BaseTiles[0]);
+            Assert.NotEqual("close_ocean", terrain.BaseTiles[0]);
+            Assert.NotEqual("shallow_waters", terrain.BaseTiles[0]);
+        }
+
+        [Fact]
+        public void HeightmapResampling_ZeroMeterQuantization_StaysLand()
+        {
+            // World Orogen encodes 0.0 m on -11..+9 km as Math.round(65535 * 0.55) = 36044,
+            // which decodes to -0.0000763 km. With epsilon, 36044 stays land while 36041 (-1 m) stays sea.
+            const int sw = 4, sh = 2;
+            ushort[] h16 =
+            {
+                36044, 36041, 36044, 36041,
+                36044, 36041, 36044, 36041
+            };
+
+            byte[] png = PngEncoder.EncodeGray16(sw, sh, h16);
+            var settings = new ImportSettings { WidthChunks = 1, HeightChunks = 1, BeachWidthTiles = 0, SeaLevelOffsetKm = 0.0 };
+            HeightmapResampleResult hm;
+            using (var ms = new MemoryStream(png))
+                hm = BandedResampler.ResampleHeightmap(ms, 4, 2, OrogenLayerCatalog.HeightmapScale, settings);
+
+            Assert.Equal(1.0f, hm.LandFraction[0]);
+            Assert.Equal(0.0f, hm.LandFraction[1]);
+
+            TerrainGrid terrain = TerrainClassifier.Classify(4, 2, null, null, null, null, null, null, null, settings, hm);
+            Assert.True(terrain.IsLand[0]);
+            Assert.False(terrain.IsLand[1]);
+        }
+
+        private static ushort EncodeHeightKm(double km)
+        {
+            double norm = (km - OrogenLayerCatalog.HeightMinKm) / (OrogenLayerCatalog.HeightMaxKm - OrogenLayerCatalog.HeightMinKm);
+            return (ushort)System.Math.Round(System.Math.Max(0.0, System.Math.Min(1.0, norm)) * 65535.0);
+        }
     }
 }

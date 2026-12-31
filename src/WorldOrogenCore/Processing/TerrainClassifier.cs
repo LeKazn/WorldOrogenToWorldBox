@@ -48,7 +48,8 @@ namespace WorldOrogenCore.Processing
             bool[]? fallbackIsLand,
             float[]? fallbackElevKm,
             RiverCellMetrics[]? riverMetrics,
-            ImportSettings settings)
+            ImportSettings settings,
+            HeightmapResampleResult? heightmapRes = null)
         {
             int total = width * height;
             var isLand = new bool[total];
@@ -56,13 +57,31 @@ namespace WorldOrogenCore.Processing
             double seaLevel = settings.SeaLevelOffsetKm;
 
             // Step 1: Resolve land mask & elevation in priority order.
-            if (heightmapKm != null)
+            if (heightmapRes != null)
+            {
+                bool useLandMask = landMask01 != null && Math.Abs(seaLevel) < 0.0005;
+                for (int i = 0; i < total; i++)
+                {
+                    if (useLandMask)
+                    {
+                        bool land = landMask01![i] >= 0.5f;
+                        isLand[i] = land;
+                        elevKm[i] = land ? heightmapRes.LandOnlyMeanKm[i] : heightmapRes.SeaOnlyMeanKm[i];
+                    }
+                    else
+                    {
+                        isLand[i] = heightmapRes.LandFraction[i] >= 0.5f;
+                        elevKm[i] = heightmapRes.ElevationKm[i];
+                    }
+                }
+            }
+            else if (heightmapKm != null)
             {
                 for (int i = 0; i < total; i++)
                 {
                     float h = heightmapKm[i];
                     elevKm[i] = h;
-                    isLand[i] = h >= seaLevel;
+                    isLand[i] = h >= seaLevel - 0.00025;
                 }
             }
             else if (landHeightmapKm != null)
@@ -70,9 +89,9 @@ namespace WorldOrogenCore.Processing
                 for (int i = 0; i < total; i++)
                 {
                     float lf = landHeightFraction != null ? landHeightFraction[i] : (landHeightmapKm[i] > 0f ? 1f : 0f);
-                    bool land = lf >= 0.4f && (landHeightmapKm[i] + Math.Max(0, -seaLevel)) > 0f;
+                    bool land = lf >= 0.5f && landHeightmapKm[i] >= seaLevel;
                     isLand[i] = land;
-                    elevKm[i] = land ? Math.Max(0.01f, landHeightmapKm[i]) : -1f;
+                    elevKm[i] = land ? Math.Max((float)seaLevel + 0.01f, landHeightmapKm[i]) : -1f;
                 }
                 SynthesizeOceanBathymetry(isLand, elevKm, width, height);
             }

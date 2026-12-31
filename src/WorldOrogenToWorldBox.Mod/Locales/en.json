@@ -69,5 +69,11 @@
   "wo_status_cancelled": "Import cancelled.",
   "wo_err_invalid_size": "Invalid target size: chunks x 64 must be strictly smaller than source.",
   "wo_err_non_equirect": "Projection is not Equirectangular.",
-  "wo_err_no_layers": "No representable World Orogen layers found."
+  "wo_err_no_layers": "No representable World Orogen layers found.",
+  "wo_prev_relief": "Relief...",
+  "wo_prev_rivers": "Rivers...",
+  "wo_prev_biomes": "Biomes...",
+  "wo_prev_ice": "Ice & snow...",
+  "wo_prev_minerals": "Minerals...",
+  "wo_prev_updating": "Updating..."
 }
