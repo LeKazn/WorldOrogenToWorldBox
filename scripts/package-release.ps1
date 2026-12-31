@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Packages WorldOrogenToWorldBox release ZIPs into dist\:
-      1. WorldOrogenToWorldBox-v<version>-compiled.zip (COMPILED_NEOMOD: DLL + lib\WorldOrogenCore.dll)
+      1. WorldOrogenToWorldBox-v<version>-compiled.zip (COMPILED_NEOMOD: single self-contained DLL)
       2. WorldOrogenToWorldBox-v<version>-source.zip   (NEOMOD: combined Code\*.cs compiled by NML)
     Writes SHA-256 checksums to dist\SHA256SUMS.txt.
 
@@ -120,20 +120,14 @@ if (-not $SkipCompiled) {
 
         $buildOut = Join-Path $modDir "bin\$Configuration"
         $binStage = Join-Path $stageRoot "compiled\WorldOrogenToWorldBox"
-        $binLib = Join-Path $binStage "lib"
         $binLocales = Join-Path $binStage "Locales"
 
         New-Item -ItemType Directory -Force -Path $binStage | Out-Null
-        New-Item -ItemType Directory -Force -Path $binLib | Out-Null
         New-Item -ItemType Directory -Force -Path $binLocales | Out-Null
 
         Copy-Item (Join-Path $buildOut "WorldOrogenToWorldBox.dll") -Destination $binStage -Force
         $modPdb = Join-Path $buildOut "WorldOrogenToWorldBox.pdb"
         if (Test-Path $modPdb) { Copy-Item $modPdb -Destination $binStage -Force }
-
-        Copy-Item (Join-Path $buildOut "WorldOrogenCore.dll") -Destination $binLib -Force
-        $corePdb = Join-Path $buildOut "WorldOrogenCore.pdb"
-        if (Test-Path $corePdb) { Copy-Item $corePdb -Destination $binLib -Force }
 
         Copy-Item $modJsonPath -Destination $binStage -Force
         Copy-Item (Join-Path $modDir "icon.png") -Destination $binStage -Force

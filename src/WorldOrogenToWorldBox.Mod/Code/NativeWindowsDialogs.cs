@@ -25,30 +25,40 @@ namespace WorldOrogenToWorldBox.Mod
 
         public static string PickFile(string title, string initialDirectory)
         {
+            IntPtr fileBuffer = IntPtr.Zero;
             try
             {
                 if (!IsWindows()) return null;
+
+                fileBuffer = Marshal.AllocHGlobal(MaxFileBufferChars * 2);
+                Marshal.WriteInt16(fileBuffer, 0, 0);
 
                 var ofn = new OpenFileNameParams();
                 ofn.structSize = Marshal.SizeOf(typeof(OpenFileNameParams));
                 ofn.ownerHandle = GetActiveWindow();
                 ofn.filterSpec = "World Orogen Exports (*.zip;*.png)\0*.zip;*.png\0ZIP Archives (*.zip)\0*.zip\0PNG Images (*.png)\0*.png\0All Files (*.*)\0*.*\0\0";
-                ofn.filePath = new string('\0', MaxFileBufferChars);
+                ofn.filePath = fileBuffer;
                 ofn.maxFileChars = MaxFileBufferChars;
                 ofn.initialDir = Directory.Exists(initialDirectory) ? initialDirectory : null;
                 ofn.dialogTitle = string.IsNullOrEmpty(title) ? "Select World Orogen Export" : title;
                 ofn.flags = OfnExplorer | OfnFileMustExist | OfnPathMustExist | OfnNoChangeDir;
 
-                if (GetOpenFileNameW(ref ofn) && !string.IsNullOrEmpty(ofn.filePath))
+                if (GetOpenFileNameW(ref ofn))
                 {
-                    int nul = ofn.filePath.IndexOf('\0');
-                    string selected = nul >= 0 ? ofn.filePath.Substring(0, nul) : ofn.filePath;
+                    string selected = Marshal.PtrToStringUni(fileBuffer);
                     return string.IsNullOrWhiteSpace(selected) ? null : selected;
                 }
             }
             catch (Exception ex)
             {
                 ModEntry.LogWarning("Native file dialog error: " + ex.Message);
+            }
+            finally
+            {
+                if (fileBuffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(fileBuffer);
+                }
             }
             return null;
         }
@@ -157,12 +167,12 @@ namespace WorldOrogenToWorldBox.Mod
             public IntPtr ownerHandle;
             public IntPtr instanceHandle;
             public string filterSpec;
-            public string customFilter;
+            public IntPtr customFilter;
             public int maxCustomFilter;
             public int filterIndex;
-            public string filePath;
+            public IntPtr filePath;
             public int maxFileChars;
-            public string fileTitle;
+            public IntPtr fileTitle;
             public int maxFileTitleChars;
             public string initialDir;
             public string dialogTitle;

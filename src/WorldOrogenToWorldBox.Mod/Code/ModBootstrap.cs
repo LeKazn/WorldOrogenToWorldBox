@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
 using NeoModLoader.api;
 using NeoModLoader.General;
 using UnityEngine;
@@ -12,7 +11,7 @@ using WorldOrogenToWorldBox.Mod.WorldBoxIntegration;
 namespace WorldOrogenToWorldBox.Mod
 {
     /// <summary>
-    /// Deferred initializer referencing WorldOrogenCore and UI types only after LibResolver has registered.
+    /// Initializes WorldOrogenToWorldBox runtime services, locales, UI window, and main-tab button.
     /// </summary>
     public static class ModBootstrap
     {
@@ -22,7 +21,6 @@ namespace WorldOrogenToWorldBox.Mod
 
         private static bool _tabButtonAdded;
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void Initialize(ModEntry modEntry, ModDeclare declare)
         {
             ModFolderPath = declare.FolderPath;
@@ -46,12 +44,18 @@ namespace WorldOrogenToWorldBox.Mod
                 ModEntry.LogError("Failed to initialize ImporterWindow: " + ex);
             }
 
-            if (!AttachMainTabButton())
+            AttachMainTabButton();
+
+            ModEntry.LogInfo("Initialized v" + declare.Version + " (Imports: " + ImportsFolderPath + ")");
+        }
+
+        public static void EnsureMainTabButton(ModEntry modEntry)
+        {
+            if (_tabButtonAdded || modEntry == null) return;
+            if (!AttachMainTabButton() && modEntry.gameObject.activeInHierarchy)
             {
                 modEntry.StartCoroutine(DeferredAttachButton());
             }
-
-            ModEntry.LogInfo("Initialized v" + declare.Version + " (Imports: " + ImportsFolderPath + ")");
         }
 
         public static void OpenImporterWindow()

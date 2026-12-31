@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using NeoModLoader.api;
 using NeoModLoader.ui.prefabs;
 
@@ -6,21 +5,19 @@ namespace WorldOrogenToWorldBox.Mod
 {
     /// <summary>
     /// NeoModLoader entry point for WorldOrogenToWorldBox.
-    /// Registers LibResolver first and delegates to NoInlining ModBootstrap.Initialize so WorldOrogenCore
-    /// is resolved cleanly from lib/ in COMPILED_NEOMOD mode (and transparently in NEOMOD source mode).
+    /// Initializes WorldOrogenToWorldBox from a single self-contained assembly and retries
+    /// main-tab button attachment in Start() once the mod GameObject is active.
     /// </summary>
     public class ModEntry : BasicMod<ModEntry>, ICustomizable
     {
         protected override void OnModLoad()
         {
-            LibResolver.Register(GetDeclaration().FolderPath);
-            InitializeBootstrap();
+            ModBootstrap.Initialize(this, GetDeclaration());
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private void InitializeBootstrap()
+        private void Start()
         {
-            ModBootstrap.Initialize(this, GetDeclaration());
+            ModBootstrap.EnsureMainTabButton(this);
         }
 
         public void OnInfoOpen(ModHubToolbar bar)

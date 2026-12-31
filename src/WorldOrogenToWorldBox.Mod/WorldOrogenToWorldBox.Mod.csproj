@@ -5,6 +5,7 @@
     <OutputType>Library</OutputType>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
+    <NoWarn>$(NoWarn);CS8632</NoWarn>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>WorldOrogenToWorldBox</AssemblyName>
     <RootNamespace>WorldOrogenToWorldBox.Mod</RootNamespace>
@@ -26,7 +27,11 @@
   </Target>
 
   <ItemGroup>
-    <ProjectReference Include="..\WorldOrogenCore\WorldOrogenCore.csproj" />
+    <!-- Compile WorldOrogenCore directly into the single mod DLL so NML's Assembly.GetTypes()
+         never fails with ReflectionTypeLoadException before mod code executes. -->
+    <Compile Include="..\WorldOrogenCore\**\*.cs"
+             Exclude="..\WorldOrogenCore\obj\**;..\WorldOrogenCore\bin\**"
+             LinkBase="Core" />
   </ItemGroup>
 
   <ItemGroup>

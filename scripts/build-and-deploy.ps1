@@ -70,10 +70,9 @@ if ($LASTEXITCODE -ne 0) {
 
 $buildOut = Join-Path $repoRoot "src\WorldOrogenToWorldBox.Mod\bin\$Configuration"
 $modDll = Join-Path $buildOut "WorldOrogenToWorldBox.dll"
-$coreDll = Join-Path $buildOut "WorldOrogenCore.dll"
 
-if (-not (Test-Path $modDll) -or -not (Test-Path $coreDll)) {
-    Write-Error "Expected build outputs missing in '$buildOut'."
+if (-not (Test-Path $modDll)) {
+    Write-Error "Expected build output missing in '$buildOut'."
     exit 1
 }
 
@@ -84,30 +83,30 @@ $deployLocales = Join-Path $deployDir "Locales"
 $deployImports = Join-Path $deployDir "Imports"
 
 New-Item -ItemType Directory -Force -Path $deployDir | Out-Null
-New-Item -ItemType Directory -Force -Path $deployLib | Out-Null
 New-Item -ItemType Directory -Force -Path $deployLocales | Out-Null
 New-Item -ItemType Directory -Force -Path $deployImports | Out-Null
 
-# Ensure WorldOrogenCore.dll is NEVER left at mod root (NML treats every root *.dll as a mod).
-$staleRootCore = Join-Path $deployDir "WorldOrogenCore.dll"
-if (Test-Path $staleRootCore) {
-    Remove-Item $staleRootCore -Force
+# Clean up any stale WorldOrogenCore.dll / lib\ left by previous deployments
+# (WorldOrogenCore is now compiled inline into the single self-contained mod DLL).
+$staleFiles = @(
+    (Join-Path $deployDir "WorldOrogenCore.dll"),
+    (Join-Path $deployDir "WorldOrogenCore.pdb"),
+    (Join-Path $deployLib "WorldOrogenCore.dll"),
+    (Join-Path $deployLib "WorldOrogenCore.pdb")
+)
+foreach ($staleFile in $staleFiles) {
+    if (Test-Path $staleFile) {
+        Remove-Item $staleFile -Force
+    }
 }
-$staleRootCorePdb = Join-Path $deployDir "WorldOrogenCore.pdb"
-if (Test-Path $staleRootCorePdb) {
-    Remove-Item $staleRootCorePdb -Force
+if ((Test-Path $deployLib) -and ((Get-ChildItem -Path $deployLib -Force | Measure-Object).Count -eq 0)) {
+    Remove-Item $deployLib -Force
 }
 
 Copy-Item $modDll -Destination $deployDir -Force
 $modPdb = Join-Path $buildOut "WorldOrogenToWorldBox.pdb"
 if (Test-Path $modPdb) {
     Copy-Item $modPdb -Destination $deployDir -Force
-}
-
-Copy-Item $coreDll -Destination $deployLib -Force
-$corePdb = Join-Path $buildOut "WorldOrogenCore.pdb"
-if (Test-Path $corePdb) {
-    Copy-Item $corePdb -Destination $deployLib -Force
 }
 
 Copy-Item (Join-Path $repoRoot "src\WorldOrogenToWorldBox.Mod\mod.json") -Destination $deployDir -Force
@@ -126,5 +125,4 @@ if (Test-Path $compiledModsDir) {
 
 Write-Host ""
 Write-Host "Deployed WorldOrogenToWorldBox successfully to: $deployDir" -ForegroundColor Green
-Write-Host "  Root : WorldOrogenToWorldBox.dll, mod.json, icon.png, Locales\, Imports\"
-Write-Host "  lib\ : WorldOrogenCore.dll"
+Write-Host "  Root : WorldOrogenToWorldBox.dll (self-contained), mod.json, icon.png, Locales\, Imports\"

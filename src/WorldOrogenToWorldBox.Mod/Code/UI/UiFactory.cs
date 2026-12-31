@@ -99,7 +99,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
             var btn = UnityEngine.Object.Instantiate(SimpleButton.Prefab, parent);
             btn.name = name;
             btn.transform.localScale = Vector3.one;
-            btn.Setup(onClick, null, label, new Vector2(width, height));
+            btn.Setup(onClick ?? (() => { }), null, label, new Vector2(width, height));
             btn.Background.sprite = SpriteTextureLoader.getSprite(
                 primary ? "ui/special/special_buttonRed" : "ui/special/special_buttonGray");
             btn.Background.type = Image.Type.Sliced;
@@ -182,7 +182,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
             Action<float> onChanged,
             out Text valueText)
         {
-            RectTransform row = CreateRow(parent, name, 20f, 3f);
+            RectTransform row = CreateRow(parent, name, 22f, 3f);
 
             var lbl = CreateLabel(row, "Label", label, 7, TextAnchor.MiddleLeft, TextPrimary, 16f);
             var lblLe = lbl.GetComponent<LayoutElement>();
@@ -193,7 +193,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
             var bar = UnityEngine.Object.Instantiate(SliderBar.Prefab, row);
             bar.name = "Slider";
             bar.transform.localScale = Vector3.one;
-            bar.SetSize(new Vector2(105f, 14f));
+            bar.SetSize(new Vector2(105f, 18f));
 
             Text valLbl = CreateLabel(row, "Value", formatValue(initialValue), 7, TextAnchor.MiddleRight, TextMuted, 16f);
             var valLe = valLbl.GetComponent<LayoutElement>();
@@ -211,8 +211,8 @@ namespace WorldOrogenToWorldBox.Mod.UI
             if (barLe == null) barLe = bar.gameObject.AddComponent<LayoutElement>();
             barLe.minWidth = 70f;
             barLe.preferredWidth = 105f;
-            barLe.minHeight = 14f;
-            barLe.preferredHeight = 14f;
+            barLe.minHeight = 18f;
+            barLe.preferredHeight = 18f;
             barLe.flexibleWidth = 1f;
 
             valueText = valLbl;

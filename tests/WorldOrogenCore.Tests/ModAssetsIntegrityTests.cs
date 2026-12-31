@@ -154,5 +154,19 @@ namespace WorldOrogenCore.Tests
                 }
             }
         }
+
+        [Fact]
+        public void ModProject_CompilesCoreInline_NoExternalCoreDllDependency()
+        {
+            string repoRoot = FindRepoRoot();
+            string csprojPath = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "WorldOrogenToWorldBox.Mod.csproj");
+            string csprojText = File.ReadAllText(csprojPath);
+
+            Assert.DoesNotContain("WorldOrogenCore.csproj", csprojText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(@"..\WorldOrogenCore\**\*.cs", csprojText, StringComparison.Ordinal);
+
+            string libResolverPath = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "Code", "LibResolver.cs");
+            Assert.False(File.Exists(libResolverPath), "LibResolver.cs must remain removed because NML calls GetTypes() before OnModLoad().");
+        }
     }
 }
