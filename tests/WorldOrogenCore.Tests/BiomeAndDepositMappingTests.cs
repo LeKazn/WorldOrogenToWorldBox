@@ -17,10 +17,12 @@ namespace WorldOrogenCore.Tests
             Assert.Equal("jungle", BiomeClassifier.MapKoppenCode("Af", null, null, null, 0.2f, false, 0.5f, realistic));
             Assert.Equal("savanna", BiomeClassifier.MapKoppenCode("Aw", null, null, null, 0.2f, false, 0.5f, realistic));
             Assert.Equal("sand", BiomeClassifier.MapKoppenCode("BWh", null, null, 0.05f, 0.2f, false, 0.8f, realistic));
-            Assert.Equal("desert", BiomeClassifier.MapKoppenCode("BWh", null, null, 0.05f, 0.2f, false, 0.8f, thematic));
+            // Pass 1 (MapKoppenCode) is strictly natural-first; curated special sites apply in Pass 2.
+            Assert.Equal("sand", BiomeClassifier.MapKoppenCode("BWh", null, null, 0.05f, 0.2f, false, 0.8f, thematic));
             Assert.Equal("rocklands", BiomeClassifier.MapKoppenCode("BWk", null, null, 0.3f, 0.5f, false, 0.5f, realistic));
             Assert.Equal("permafrost", BiomeClassifier.MapKoppenCode("ET", null, null, null, 0.2f, false, 0.5f, realistic));
             Assert.Equal("permafrost", BiomeClassifier.MapKoppenCode("EF", null, null, null, 0.2f, false, 0.5f, realistic));
+            Assert.Equal("grass", BiomeClassifier.MapKoppenCode("Csa", 18f, 250f, 1.0f, 0.1f, true, 0.5f, realistic));
 
             // Verified in WorldBox 0.51.2 Assembly-CSharp.dll: single-p "maple" spelling!
             Assert.Equal("maple", BiomeClassifier.MapKoppenCode("Dfb", null, null, null, 0.4f, false, 0.9f, realistic));
@@ -50,6 +52,297 @@ namespace WorldOrogenCore.Tests
             Assert.True(biomes.FrozenMask[4]);
             Assert.Equal("mountains", biomes.TileIds[5]);
             Assert.False(biomes.FrozenMask[5]);
+        }
+
+        [Fact]
+        public void EquatorialCoastalLowland_NextToSnowyPeak_DoesNotSpillPermafrostOrSnow()
+        {
+            const int w = 24, h = 24;
+            int total = w * h;
+            float[] elev = new float[total];
+            byte[] koppen = new byte[total];
+            float[] tempC = new float[total];
+            float[] precip = new float[total];
+            float[] iceSheet = new float[total];
+            float[] snow = new float[total];
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    bool isPolar = y <= 1; // ~75N..86N
+                    if (isPolar)
+                    {
+                        elev[i] = x < 12 ? 0.25f : 0.03f;
+                        koppen[i] = 30; // EF
+                        tempC[i] = -14f;
+                        precip[i] = 40f;
+                        iceSheet[i] = 0.85f;
+                        snow[i] = 0.9f;
+                    }
+                    else if (y >= 10 && y <= 14 && x >= 10 && x <= 14)
+                    {
+                        // Equatorial island with snowy 5.5 km summit in center, low coast adjacent.
+                        if (x == 12 && y == 12)
+                        {
+                            elev[i] = 5.5f;
+                            koppen[i] = 30; // EF alpine
+                            tempC[i] = -10f;
+                            iceSheet[i] = 0.8f;
+                            snow[i] = 0.9f;
+                        }
+                        else if (x == 11 && y == 12)
+                        {
+                            // Contaminated coastal lowland soil_low
+                            elev[i] = 0.20f;
+                            koppen[i] = 29; // ET spill
+                            tempC[i] = -4f; // dragged down by mountain
+                            iceSheet[i] = 0.7f; // coarse 1-deg blur
+                            snow[i] = 0.8f;
+                        }
+                        else if (x == 10 && y == 12)
+                        {
+                            // Contaminated coastal beach sand
+                            elev[i] = 0.03f;
+                            koppen[i] = 29;
+                            tempC[i] = -3f;
+                            iceSheet[i] = 0.65f;
+                            snow[i] = 0.75f;
+                        }
+                        else
+                        {
+                            elev[i] = 0.22f;
+                            koppen[i] = 1; // Af
+                            tempC[i] = 26f;
+                        }
+                        precip[i] = 210f;
+                    }
+                    else
+                    {
+                        elev[i] = -2.5f;
+                        koppen[i] = 0;
+                        tempC[i] = 26f;
+                        precip[i] = 180f;
+                    }
+                }
+            }
+
+            var settings = new ImportSettings { BeachWidthTiles = 0, EnableSeaIce = true, Seed = 42 };
+            var terrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, settings);
+            var biomes = BiomeClassifier.Classify(terrain, koppen, tempC, precip, null, null, iceSheet, snow, null, null, null, null, settings);
+
+            int peak = 12 * w + 12;
+            int lowSoil = 12 * w + 11;
+            int lowSand = 12 * w + 10;
+            int polarSoil = 0 * w + 4;
+            int polarSand = 0 * w + 14;
+
+            Assert.Equal("summit:snow_summit", biomes.TileIds[peak]);
+            Assert.True(biomes.FrozenMask[peak]);
+
+            Assert.NotEqual("permafrost", biomes.BiomeIds[lowSoil]);
+            Assert.False(biomes.FrozenMask[lowSoil]);
+            Assert.Equal("sand", biomes.TileIds[lowSand]);
+            Assert.False(biomes.FrozenMask[lowSand]);
+
+            Assert.Equal("soil_low:permafrost_low", biomes.TileIds[polarSoil]);
+            Assert.True(biomes.FrozenMask[polarSoil]);
+            Assert.Equal("sand:snow_sand", biomes.TileIds[polarSand]);
+            Assert.True(biomes.FrozenMask[polarSand]);
+        }
+
+        [Fact]
+        public void EquatorialCoastalLowland_WithoutTempLayer_CleansUpAlpineKoppenSpill()
+        {
+            const int w = 16, h = 16;
+            int total = w * h;
+            float[] elev = new float[total];
+            byte[] koppen = new byte[total];
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    if (y >= 6 && y <= 10 && x >= 5 && x <= 11)
+                    {
+                        elev[i] = 0.25f;
+                        koppen[i] = 1; // Af tropical neighbors
+                    }
+                    else
+                    {
+                        elev[i] = -2.0f;
+                        koppen[i] = 0;
+                    }
+                }
+            }
+
+            // Snowy equatorial mountain next to ET-contaminated coastal lowland tile.
+            elev[8 * w + 8] = 5.2f;
+            koppen[8 * w + 8] = 30;
+            elev[8 * w + 7] = 0.20f;
+            koppen[8 * w + 7] = 29;
+
+            var settings = new ImportSettings { BeachWidthTiles = 0, Seed = 5 };
+            var terrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, settings);
+            var biomes = BiomeClassifier.Classify(terrain, koppen, null, null, null, null, null, null, null, null, null, null, settings);
+
+            Assert.Equal("summit:snow_summit", biomes.TileIds[8 * w + 8]);
+            Assert.Equal("jungle", biomes.BiomeIds[8 * w + 7]);
+            Assert.False(biomes.FrozenMask[8 * w + 7]);
+        }
+
+        [Fact]
+        public void CoastalLandMaskedScalars_DeDiluteOceanZeros()
+        {
+            float[] landFrac = { 0.5f, 0.25f, 0.10f, 1.0f };
+            float[] aridity = { 0.6f, 2.0f, 0.5f, 1.5f };
+            float[] growing = { 4.0f, 4.0f, 1.0f, 9.0f };
+            float[] seaIce = { 0.4f, 0.6f, 0.9f, 0.0f };
+
+            BandedResampler.CorrectLandMaskedScalar(aridity, landFrac, 5.0f);
+            BandedResampler.CorrectLandMaskedScalar(growing, landFrac, 12.0f);
+            BandedResampler.CorrectSeaMaskedScalar(seaIce, landFrac, 1.0f);
+
+            Assert.Equal(1.2f, aridity[0], 3);
+            Assert.Equal(5.0f, aridity[1], 3); // clamped at max
+            Assert.Equal(0.5f, aridity[2], 3); // lf < 0.15 skipped
+            Assert.Equal(1.5f, aridity[3], 3);
+
+            Assert.Equal(8.0f, growing[0], 3);
+            Assert.Equal(12.0f, growing[1], 3); // clamped at 12
+
+            Assert.Equal(0.8f, seaIce[0], 3);
+            Assert.Equal(0.8f, seaIce[1], 3);
+            Assert.Equal(1.0f, seaIce[2], 3);
+            Assert.Equal(0.0f, seaIce[3], 3);
+        }
+
+        [Fact]
+        public void CroppedRegion_RespectsCropLatitude_AndDoesNotWrapBeachesHorizontally()
+        {
+            const int w = 16, h = 16;
+            int total = w * h;
+            float[] elev = new float[total];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    elev[y * w + x] = x < 3 ? -1.5f : 0.35f; // ocean left edge, land right edge
+                }
+            }
+
+            var cropped = new ImportSettings
+            {
+                CropMinU = 0.25,
+                CropMaxU = 0.75,
+                CropMinV = 0.45,
+                CropMaxV = 0.55,
+                BeachWidthTiles = 1
+            };
+
+            // At equatorial crop (V 0.45..0.55), top and bottom rows are near 0..9 deg, not poles.
+            Assert.True(BiomeClassifier.GetAbsoluteLatitudeDeg(0, h, cropped) < 10.0);
+            Assert.True(BiomeClassifier.GetAbsoluteLatitudeDeg(h - 1, h, cropped) < 10.0);
+
+            var terrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, cropped);
+            Assert.Equal("sand", terrain.BaseTiles[8 * w + 3]); // real shoreline on left
+            Assert.Equal("soil_low", terrain.BaseTiles[8 * w + (w - 1)]); // right edge MUST NOT wrap to ocean left edge
+            Assert.False(terrain.IsCoastalSand[8 * w + (w - 1)]);
+        }
+
+        [Fact]
+        public void SpecialBiomeSites_KeepNaturalProtagonist_AndTargetMonotonousExpansesAndLandmarks()
+        {
+            const int w = 96, h = 64;
+            int total = w * h;
+            float[] elev = new float[total];
+            byte[] koppen = new byte[total];
+            byte[] rocks = new byte[total];
+            float[] gems = new float[total];
+            float[] aridity = new float[total];
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    bool isOcean = x < 4 || x >= w - 4 || y < 4 || y >= h - 4;
+                    if (isOcean)
+                    {
+                        elev[i] = -2.5f;
+                        koppen[i] = 0;
+                        continue;
+                    }
+
+                    elev[i] = 0.5f;
+                    koppen[i] = x < 56 ? (byte)9 /* Cfb grass */ : (byte)4 /* BWh sand */;
+                    aridity[i] = x < 56 ? 1.4f : 0.08f;
+                    rocks[i] = 8; // granite default
+                }
+            }
+
+            // Add a volcanic basalt upland landmark and a gem hotspot landmark.
+            for (int y = 20; y <= 26; y++)
+            {
+                for (int x = 16; x <= 22; x++)
+                {
+                    int i = y * w + x;
+                    elev[i] = 1.6f;
+                    rocks[i] = 6; // basalt
+                }
+            }
+            for (int y = 38; y <= 44; y++)
+            {
+                for (int x = 36; x <= 42; x++)
+                {
+                    int i = y * w + x;
+                    elev[i] = 1.5f;
+                    gems[i] = 0.92f;
+                }
+            }
+
+            var specialSet = new HashSet<string>
+            {
+                "infernal", "crystal", "desert", "enchanted", "mushroom",
+                "flower", "clover", "lemon", "celestial", "garlic"
+            };
+
+            var realisticSettings = new ImportSettings { EnableThematicBiomes = false, BeachWidthTiles = 1, Seed = 42 };
+            var realisticTerrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, realisticSettings);
+            var realisticBiomes = BiomeClassifier.Classify(realisticTerrain, koppen, null, null, aridity, null, null, null, null, rocks, null, gems, realisticSettings);
+            Assert.DoesNotContain(realisticBiomes.BiomeIds, b => specialSet.Contains(b));
+
+            var thematicSettings = new ImportSettings { EnableThematicBiomes = true, BeachWidthTiles = 1, Seed = 42 };
+            var thematicTerrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, thematicSettings);
+            var thematicBiomes = BiomeClassifier.Classify(thematicTerrain, koppen, null, null, aridity, null, null, null, null, rocks, null, gems, thematicSettings);
+
+            int habitable = 0;
+            int specialCount = 0;
+            var foundSpecial = new HashSet<string>();
+            for (int i = 0; i < total; i++)
+            {
+                string bt = thematicTerrain.BaseTiles[i];
+                if (bt == "soil_low" || bt == "soil_high")
+                {
+                    habitable++;
+                    if (specialSet.Contains(thematicBiomes.BiomeIds[i]))
+                    {
+                        specialCount++;
+                        foundSpecial.Add(thematicBiomes.BiomeIds[i]);
+                    }
+                }
+                else if (thematicTerrain.IsCoastalSand[i])
+                {
+                    Assert.Equal("sand", thematicBiomes.TileIds[i]);
+                }
+            }
+
+            Assert.True(specialCount > 0, "Expected curated special sites when EnableThematicBiomes is true.");
+            Assert.Contains("infernal", foundSpecial);
+            Assert.Contains("crystal", foundSpecial);
+            Assert.True(specialCount < habitable * 0.15, $"Natural biomes must stay primary protagonists (special={specialCount}/{habitable}).");
         }
 
         [Fact]

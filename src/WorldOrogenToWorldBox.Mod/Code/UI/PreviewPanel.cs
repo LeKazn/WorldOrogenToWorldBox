@@ -253,9 +253,10 @@ namespace WorldOrogenToWorldBox.Mod.UI
             }
 
             valid = true;
-            // Cap preview resolution to at most 4x2 chunks (256x128) for fast live feedback.
-            int prevW = Math.Max(1, Math.Min(4, Math.Min(maxW, _settings.WidthChunks)));
-            int prevH = Math.Max(1, Math.Min(2, Math.Min(maxH, _settings.HeightChunks)));
+            // Aspect-preserving preview cap up to 6x3 chunks (384x192) for sharper live feedback.
+            double scale = Math.Min(1.0, Math.Min(6.0 / Math.Max(1, _settings.WidthChunks), 3.0 / Math.Max(1, _settings.HeightChunks)));
+            int prevW = Math.Max(1, Math.Min(Math.Min(6, maxW), (int)Math.Round(_settings.WidthChunks * scale)));
+            int prevH = Math.Max(1, Math.Min(Math.Min(3, maxH), (int)Math.Round(_settings.HeightChunks * scale)));
 
             return new ImportSettings
             {
@@ -271,7 +272,12 @@ namespace WorldOrogenToWorldBox.Mod.UI
                     ? new HashSet<string>(_settings.DisabledEntryPaths, StringComparer.OrdinalIgnoreCase)
                     : null,
                 SeaLevelOffsetKm = _settings.SeaLevelOffsetKm,
+                DeepOceanMaxKm = _settings.DeepOceanMaxKm,
+                CloseOceanMaxKm = _settings.CloseOceanMaxKm,
+                BeachMaxKm = _settings.BeachMaxKm,
                 BeachWidthTiles = _settings.BeachWidthTiles,
+                SoilLowMaxKm = _settings.SoilLowMaxKm,
+                SoilHighMaxKm = _settings.SoilHighMaxKm,
                 HillsMaxKm = _settings.HillsMaxKm,
                 MountainsMaxKm = _settings.MountainsMaxKm,
                 SnowLineKm = _settings.SnowLineKm,
@@ -281,6 +287,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 RiverBankStyle = _settings.RiverBankStyle,
                 EnableThematicBiomes = _settings.EnableThematicBiomes,
                 EnableSeaIce = _settings.EnableSeaIce,
+                PolarPermafrostSnowThreshold = _settings.PolarPermafrostSnowThreshold,
                 MineralDensity = _settings.MineralDensity,
                 FloraDensity = 0f,
                 SpawnWildlife = false,

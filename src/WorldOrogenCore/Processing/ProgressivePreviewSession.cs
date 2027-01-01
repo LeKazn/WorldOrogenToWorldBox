@@ -361,6 +361,7 @@ namespace WorldOrogenCore.Processing
 
                 // ── Stage 3: Biomes & Climate ──
                 bool biomeFrameEmitted = false;
+                float[]? koppenLandFrac = null;
                 if (koppenLayer != null)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -377,6 +378,8 @@ namespace WorldOrogenCore.Processing
                     }
                     doneLayers++;
                     bundle.Koppen = res.Classes;
+                    koppenLandFrac = new float[total];
+                    for (int i = 0; i < total; i++) koppenLandFrac[i] = 1f - res.SeaFraction[i];
 
                     if (bundle.Heightmap == null && bundle.LandHeightKm == null && bundle.LandMask01 == null && bundle.FallbackIsLand == null)
                     {
@@ -392,6 +395,11 @@ namespace WorldOrogenCore.Processing
                         terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
                     biomeFrameEmitted = true;
                 }
+
+                float[]? zeroKmLandFrac = bundle.LandMask01
+                    ?? (Math.Abs(settings.SeaLevelOffsetKm) < 0.0005 ? bundle.Heightmap?.LandFraction : null)
+                    ?? bundle.LandHeightFrac
+                    ?? koppenLandFrac;
 
                 if (satLayer != null)
                 {
@@ -443,12 +451,14 @@ namespace WorldOrogenCore.Processing
                 if (aridityLayer != null)
                 {
                     bundle.Aridity = ReadScalarWithProgress(source, aridityLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_biomes", "Biomes...", false, w, h, null, 0, 0)), ct);
+                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.Aridity, zeroKmLandFrac, 5f);
                     doneLayers++;
                     anyClimateScalar = true;
                 }
                 if (growingLayer != null)
                 {
                     bundle.Growing = ReadScalarWithProgress(source, growingLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_biomes", "Biomes...", false, w, h, null, 0, 0)), ct);
+                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.Growing, zeroKmLandFrac, 12f);
                     doneLayers++;
                     anyClimateScalar = true;
                 }
@@ -466,18 +476,21 @@ namespace WorldOrogenCore.Processing
                 if (iceSheetLayer != null)
                 {
                     bundle.IceSheet = ReadScalarWithProgress(source, iceSheetLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)), ct);
+                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.IceSheet, zeroKmLandFrac, 1f);
                     doneLayers++;
                     anyIce = true;
                 }
                 if (snowLayer != null)
                 {
                     bundle.SnowCover = ReadScalarWithProgress(source, snowLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)), ct);
+                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.SnowCover, zeroKmLandFrac, 1f);
                     doneLayers++;
                     anyIce = true;
                 }
                 if (seaIceLayer != null)
                 {
                     bundle.SeaIce = ReadScalarWithProgress(source, seaIceLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)), ct);
+                    if (zeroKmLandFrac != null) BandedResampler.CorrectSeaMaskedScalar(bundle.SeaIce, zeroKmLandFrac, 1f);
                     doneLayers++;
                     anyIce = true;
                 }
@@ -495,6 +508,7 @@ namespace WorldOrogenCore.Processing
                     bundle.SnowCover = new float[total];
                     for (int i = 0; i < total; i++)
                         bundle.SnowCover[i] = ColourLayerDecoders.DecodeIceColourFraction(iceRgb[i * 3], iceRgb[i * 3 + 1], iceRgb[i * 3 + 2], 255);
+                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.SnowCover, zeroKmLandFrac, 1f);
                     anyIce = true;
                 }
 

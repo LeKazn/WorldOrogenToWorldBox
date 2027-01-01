@@ -55,6 +55,16 @@ namespace WorldOrogenCore.Output
             ["soil_high:flower_high"] = (0x39, 0xA3, 0x34),
             ["soil_low:clover_low"] = (0x49, 0xAB, 0x87),
             ["soil_high:clover_high"] = (0x3E, 0x8C, 0x7B),
+            ["soil_low:enchanted_low"] = (0x8C, 0xDC, 0x6A),
+            ["soil_high:enchanted_high"] = (0x76, 0xB1, 0x53),
+            ["soil_low:mushroom_low"] = (0x67, 0x76, 0x42),
+            ["soil_high:mushroom_high"] = (0x55, 0x63, 0x38),
+            ["soil_low:lemon_low"] = (0xC8, 0xDE, 0x4B),
+            ["soil_high:lemon_high"] = (0xA4, 0xC2, 0x39),
+            ["soil_low:celestial_low"] = (0xB5, 0x73, 0xDA),
+            ["soil_high:celestial_high"] = (0x7F, 0x5D, 0xA2),
+            ["soil_low:garlic_low"] = (0xAC, 0xA9, 0x79),
+            ["soil_high:garlic_high"] = (0x8C, 0x8E, 0x65),
         };
 
         public static byte[] RenderRgba8(WorldBlueprint blueprint, bool showMinerals = true)

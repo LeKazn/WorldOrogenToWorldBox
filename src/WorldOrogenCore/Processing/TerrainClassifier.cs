@@ -55,6 +55,7 @@ namespace WorldOrogenCore.Processing
             var isLand = new bool[total];
             var elevKm = new float[total];
             double seaLevel = settings.SeaLevelOffsetKm;
+            bool wrapX = (settings.CropMaxU - settings.CropMinU) >= 0.999;
 
             // Step 1: Resolve land mask & elevation in priority order.
             if (heightmapRes != null)
@@ -93,7 +94,7 @@ namespace WorldOrogenCore.Processing
                     isLand[i] = land;
                     elevKm[i] = land ? Math.Max((float)seaLevel + 0.01f, landHeightmapKm[i]) : -1f;
                 }
-                SynthesizeOceanBathymetry(isLand, elevKm, width, height);
+                SynthesizeOceanBathymetry(isLand, elevKm, width, height, wrapX);
             }
             else if (landMask01 != null)
             {
@@ -103,7 +104,7 @@ namespace WorldOrogenCore.Processing
                     isLand[i] = land;
                     elevKm[i] = land ? 0.45f : -1f;
                 }
-                SynthesizeOceanBathymetry(isLand, elevKm, width, height);
+                SynthesizeOceanBathymetry(isLand, elevKm, width, height, wrapX);
             }
             else if (fallbackIsLand != null)
             {
@@ -127,7 +128,7 @@ namespace WorldOrogenCore.Processing
                     }
                 }
                 if (!hasDeep)
-                    SynthesizeOceanBathymetry(isLand, elevKm, width, height);
+                    SynthesizeOceanBathymetry(isLand, elevKm, width, height, wrapX);
             }
             else
             {
@@ -142,7 +143,7 @@ namespace WorldOrogenCore.Processing
                         elevKm[i] = edgeOcean ? -0.8f : 0.4f;
                     }
                 }
-                SynthesizeOceanBathymetry(isLand, elevKm, width, height);
+                SynthesizeOceanBathymetry(isLand, elevKm, width, height, wrapX);
             }
 
             // Step 2: Classify base tiles from elevation thresholds.
@@ -181,14 +182,16 @@ namespace WorldOrogenCore.Processing
                 }
             }
 
-            // Step 3: Optional beach width expansion along shorelines (only over soil_low).
+            // Step 3: Optional beach width expansion along gentle shorelines (only over low-elevation soil_low).
             if (settings.BeachWidthTiles > 0)
             {
                 int beachW = Math.Min(3, settings.BeachWidthTiles);
-                int[] coastDist = ComputeDistanceToSea(isLand, width, height);
+                double maxBeachExpandElev = seaLevel + Math.Max(settings.BeachMaxKm, 0.46);
+                int[] coastDist = ComputeDistanceToSea(isLand, width, height, wrapX);
                 for (int i = 0; i < total; i++)
                 {
-                    if (isLand[i] && coastDist[i] >= 1 && coastDist[i] <= beachW && baseTiles[i] == "soil_low")
+                    if (isLand[i] && coastDist[i] >= 1 && coastDist[i] <= beachW &&
+                        baseTiles[i] == "soil_low" && elevKm[i] <= maxBeachExpandElev)
                     {
                         baseTiles[i] = "sand";
                         isCoastalSand[i] = true;
@@ -235,7 +238,7 @@ namespace WorldOrogenCore.Processing
             return new TerrainGrid(width, height, baseTiles, isLand, elevKm, isCoastalSand, rivers);
         }
 
-        private static void SynthesizeOceanBathymetry(bool[] isLand, float[] elevKm, int width, int height)
+        private static void SynthesizeOceanBathymetry(bool[] isLand, float[] elevKm, int width, int height, bool wrapX)
         {
             int total = width * height;
             int[] dist = new int[total];
@@ -262,11 +265,28 @@ namespace WorldOrogenCore.Processing
                 int cy = cur / width;
                 int nd = dist[cur] + 1;
 
-                // Horizontal wrap for equirectangular ocean distance!
-                int left = cy * width + ((cx - 1 + width) % width);
-                int right = cy * width + ((cx + 1) % width);
-                if (nd < dist[left]) { dist[left] = nd; queue.Enqueue(left); }
-                if (nd < dist[right]) { dist[right] = nd; queue.Enqueue(right); }
+                // Horizontal wrap only for full-globe equirectangular maps.
+                if (wrapX)
+                {
+                    int left = cy * width + ((cx - 1 + width) % width);
+                    int right = cy * width + ((cx + 1) % width);
+                    if (nd < dist[left]) { dist[left] = nd; queue.Enqueue(left); }
+                    if (nd < dist[right]) { dist[right] = nd; queue.Enqueue(right); }
+                }
+                else
+                {
+                    if (cx > 0)
+                    {
+                        int left = cur - 1;
+                        if (nd < dist[left]) { dist[left] = nd; queue.Enqueue(left); }
+                    }
+                    if (cx + 1 < width)
+                    {
+                        int right = cur + 1;
+                        if (nd < dist[right]) { dist[right] = nd; queue.Enqueue(right); }
+                    }
+                }
+
                 if (cy > 0)
                 {
                     int up = (cy - 1) * width + cx;
@@ -289,7 +309,7 @@ namespace WorldOrogenCore.Processing
             }
         }
 
-        private static int[] ComputeDistanceToSea(bool[] isLand, int width, int height)
+        private static int[] ComputeDistanceToSea(bool[] isLand, int width, int height, bool wrapX)
         {
             int total = width * height;
             int[] dist = new int[total];
@@ -316,10 +336,27 @@ namespace WorldOrogenCore.Processing
                 int cy = cur / width;
                 int nd = dist[cur] + 1;
 
-                int left = cy * width + ((cx - 1 + width) % width);
-                int right = cy * width + ((cx + 1) % width);
-                if (nd < dist[left]) { dist[left] = nd; queue.Enqueue(left); }
-                if (nd < dist[right]) { dist[right] = nd; queue.Enqueue(right); }
+                if (wrapX)
+                {
+                    int left = cy * width + ((cx - 1 + width) % width);
+                    int right = cy * width + ((cx + 1) % width);
+                    if (nd < dist[left]) { dist[left] = nd; queue.Enqueue(left); }
+                    if (nd < dist[right]) { dist[right] = nd; queue.Enqueue(right); }
+                }
+                else
+                {
+                    if (cx > 0)
+                    {
+                        int left = cur - 1;
+                        if (nd < dist[left]) { dist[left] = nd; queue.Enqueue(left); }
+                    }
+                    if (cx + 1 < width)
+                    {
+                        int right = cur + 1;
+                        if (nd < dist[right]) { dist[right] = nd; queue.Enqueue(right); }
+                    }
+                }
+
                 if (cy > 0)
                 {
                     int up = (cy - 1) * width + cx;

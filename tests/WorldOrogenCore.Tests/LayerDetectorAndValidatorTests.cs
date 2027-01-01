@@ -163,6 +163,33 @@ namespace WorldOrogenCore.Tests
             }
         }
 
+        [Fact]
+        public void RamEstimation_RecommendedMaxChunks_AndExtremeMapWarning()
+        {
+            Assert.True(EquirectangularValidator.EstimatePeakMemoryGb(64, 32) > 20.0);
+            Assert.True(EquirectangularValidator.EstimatePeakMemoryGb(8, 4) < 3.0);
+
+            Assert.Equal((63, 31), EquirectangularValidator.GetRecommendedMaxChunks(63, 31, 2.0));
+            Assert.Equal((64, 32), EquirectangularValidator.GetRecommendedMaxChunks(127, 63, 2.0));
+            Assert.Equal((31, 15), EquirectangularValidator.GetRecommendedMaxChunks(31, 15, 2.0));
+            Assert.Equal((45, 45), EquirectangularValidator.GetRecommendedMaxChunks(127, 127, 1.0));
+
+            // ExtremeMapWarning triggers above 2048 chunks while remaining non-blocking (warning only).
+            var manifest = new DetectedExportManifest(
+                "test",
+                "test",
+                null,
+                new[] { new DetectedLayer("heightmap.png", "heightmap.png", LayerFamily.Relief, LayerKind.Heightmap, LayerVariant.Data16Bit, SeasonKind.None, 8192, 4096, 16, 0, 1024L, null, OrogenLayerCatalog.HeightmapScale) },
+                Array.Empty<SeasonKind>(),
+                SeasonKind.None,
+                8192,
+                4096,
+                Array.Empty<string>());
+            var res = EquirectangularValidator.ValidateTargetSize(manifest, 80, 40);
+            Assert.True(res.IsValid);
+            Assert.Contains(res.Issues, i => i.Code == "ExtremeMapWarning" && i.Severity == ValidationSeverity.Warning);
+        }
+
         private static string CreateTempDir()
         {
             string dir = Path.Combine(Path.GetTempPath(), $"wo_test_{Guid.NewGuid():N}");

@@ -180,9 +180,20 @@ namespace WorldOrogenCore.Processing
             return true;
         }
 
+        private static int ComputeBandRows(int srcH, int dstH, double cropMinV, double cropMaxV)
+        {
+            double cropSpanV = Math.Max(1e-6, cropMaxV - cropMinV);
+            double dstPerSrc = (dstH / cropSpanV) / Math.Max(1, srcH);
+            return Math.Min(dstH, Math.Max(8, (int)Math.Ceiling(dstPerSrc) + 4));
+        }
+
+        private static bool ShouldWrapX(ImportSettings settings)
+            => (settings.CropMaxU - settings.CropMinU) >= 0.999;
+
         /// <summary>
         /// Streams a signed elevation heightmap PNG (e.g. -11..+9 km) using majority-vote land/sea
         /// classification and separate land-only / sea-only means so deep trenches never pull coastlines underwater.
+        /// Uses a row-banded ring buffer so peak temporary memory scales with scanline band height rather than full grid.
         /// Includes quantization epsilon so exact 0 m coastal pixels (e.g. 16-bit raw 36044) remain land.
         /// </summary>
         public static HeightmapResampleResult ResampleHeightmap(
@@ -195,17 +206,55 @@ namespace WorldOrogenCore.Processing
             CancellationToken ct = default)
         {
             int total = dstW * dstH;
-            double[] landSum = new double[total];
-            int[] landCount = new int[total];
-            double[] seaSum = new double[total];
-            int[] seaCount = new int[total];
-            int[] totalCount = new int[total];
+            float[] elevationKm = new float[total];
+            float[] landFraction = new float[total];
+            float[] landOnlyMeanKm = new float[total];
+            float[] seaOnlyMeanKm = new float[total];
+            bool[] hasSamples = new bool[total];
 
             int[]? mapStart = null;
             int[]? mapCount = null;
             int srcW = 0, srcH = 0;
             int nextTick = 0;
             double seaLevel = settings.SeaLevelOffsetKm;
+
+            int bandRows = 0;
+            int flushedUpTo = 0;
+            double[]? landSum = null;
+            int[]? landCount = null;
+            double[]? seaSum = null;
+            int[]? seaCount = null;
+            int[]? totalCount = null;
+
+            void FlushRow(int y)
+            {
+                int slotOff = (y % bandRows) * dstW;
+                int dstOff = y * dstW;
+                for (int x = 0; x < dstW; x++)
+                {
+                    int sIdx = slotOff + x;
+                    int dIdx = dstOff + x;
+                    int tc = totalCount![sIdx];
+                    int lc = landCount![sIdx];
+                    int sc = seaCount![sIdx];
+
+                    hasSamples[dIdx] = tc > 0;
+                    landFraction[dIdx] = tc > 0 ? (float)lc / tc : 0f;
+                    landOnlyMeanKm[dIdx] = lc > 0
+                        ? (float)Math.Max(seaLevel + 0.001, landSum![sIdx] / lc)
+                        : (float)(seaLevel + 0.02);
+                    seaOnlyMeanKm[dIdx] = sc > 0
+                        ? (float)Math.Min(seaLevel - 0.001, seaSum![sIdx] / sc)
+                        : (float)(seaLevel - 0.5);
+                    elevationKm[dIdx] = (lc * 2 >= tc && tc > 0) ? landOnlyMeanKm[dIdx] : seaOnlyMeanKm[dIdx];
+                }
+
+                Array.Clear(landSum!, slotOff, dstW);
+                Array.Clear(landCount!, slotOff, dstW);
+                Array.Clear(seaSum!, slotOff, dstW);
+                Array.Clear(seaCount!, slotOff, dstW);
+                Array.Clear(totalCount!, slotOff, dstW);
+            }
 
             StreamingPngDecoder.DecodeRows(pngStream, (sy, line) =>
             {
@@ -215,12 +264,26 @@ namespace WorldOrogenCore.Processing
                     srcH = line.Header.Height;
                     nextTick = Math.Max(1, srcH / 16);
                     ComputeXMapping(srcW, dstW, settings.CenterLongitudeDeg, settings.CropMinU, settings.CropMaxU, out mapStart, out mapCount);
+
+                    bandRows = ComputeBandRows(srcH, dstH, settings.CropMinV, settings.CropMaxV);
+                    int bandTotal = bandRows * dstW;
+                    landSum = new double[bandTotal];
+                    landCount = new int[bandTotal];
+                    seaSum = new double[bandTotal];
+                    seaCount = new int[bandTotal];
+                    totalCount = new int[bandTotal];
                 }
 
                 ReportRowProgress(onRowProgress, sy, srcH, ref nextTick);
 
                 if (!TryGetYRange(sy, srcH, dstH, settings.CropMinV, settings.CropMaxV, out int ty0, out int tyCount))
                     return;
+
+                while (flushedUpTo < ty0)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
 
                 bool is16 = line.Header.BitDepth == 16;
                 double denom = is16 ? 65535.0 : 255.0;
@@ -239,60 +302,48 @@ namespace WorldOrogenCore.Processing
 
                     for (int dy = 0; dy < tyCount; dy++)
                     {
-                        int rowOff = (ty0 + dy) * dstW;
+                        int slotOff = ((ty0 + dy) % bandRows) * dstW;
                         for (int dx = 0; dx < txCount; dx++)
                         {
-                            int idx = rowOff + tx0 + dx;
-                            totalCount[idx]++;
+                            int idx = slotOff + tx0 + dx;
+                            totalCount![idx]++;
                             if (isLandPx)
                             {
-                                landSum[idx] += val;
-                                landCount[idx]++;
+                                landSum![idx] += val;
+                                landCount![idx]++;
                             }
                             else
                             {
-                                seaSum[idx] += val;
-                                seaCount[idx]++;
+                                seaSum![idx] += val;
+                                seaCount![idx]++;
                             }
                         }
                     }
                 }
             }, ct);
 
-            onRowProgress?.Invoke(1f);
-
-            float[] elevationKm = new float[total];
-            float[] landFraction = new float[total];
-            float[] landOnlyMeanKm = new float[total];
-            float[] seaOnlyMeanKm = new float[total];
-
-            for (int i = 0; i < total; i++)
+            if (totalCount != null)
             {
-                int tc = totalCount[i];
-                int lc = landCount[i];
-                int sc = seaCount[i];
-
-                landFraction[i] = tc > 0 ? (float)lc / tc : 0f;
-                landOnlyMeanKm[i] = lc > 0
-                    ? (float)Math.Max(seaLevel + 0.001, landSum[i] / lc)
-                    : (float)(seaLevel + 0.02);
-                seaOnlyMeanKm[i] = sc > 0
-                    ? (float)Math.Min(seaLevel - 0.001, seaSum[i] / sc)
-                    : (float)(seaLevel - 0.5);
-
-                elevationKm[i] = (lc * 2 >= tc && tc > 0) ? landOnlyMeanKm[i] : seaOnlyMeanKm[i];
+                while (flushedUpTo < dstH)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
             }
 
-            FillEmptyCellsNearest(elevationKm, totalCount, dstW, dstH, maxRadius: 2);
-            FillEmptyCellsNearest(landFraction, totalCount, dstW, dstH, maxRadius: 2);
+            onRowProgress?.Invoke(1f);
+
+            bool wrapX = ShouldWrapX(settings);
+            FillEmptyCellsNearest(elevationKm, hasSamples, dstW, dstH, maxRadius: 2, wrapX);
+            FillEmptyCellsNearest(landFraction, hasSamples, dstW, dstH, maxRadius: 2, wrapX);
             return new HeightmapResampleResult(elevationKm, landFraction, landOnlyMeanKm, seaOnlyMeanKm);
         }
 
         /// <summary>
         /// Streams a continuous scalar PNG (e.g. 16-bit heightmap, landheightmap, temperature, precip, aridity, ice)
-        /// into an area-averaged float grid of size (dstW * dstH).
+        /// into an area-averaged float grid of size (dstW * dstH) using a row-banded ring buffer.
         /// When ignoreZero is true (e.g. LandHeightmap), zero samples represent sea and are excluded from land averaging;
-        /// landMaskOut receives the fraction of non-zero samples per tile if provided.
+        /// landFractionOut receives the fraction of non-zero samples per tile if provided.
         /// </summary>
         public static float[] ResampleContinuousScalar(
             Stream pngStream,
@@ -306,14 +357,42 @@ namespace WorldOrogenCore.Processing
             Action<float>? onRowProgress = null)
         {
             int total = dstW * dstH;
-            double[] sum = new double[total];
-            int[] count = new int[total];
-            int[] totalCount = new int[total];
+            float[] result = new float[total];
+            bool[] hasSamples = new bool[total];
 
             int[]? mapStart = null;
             int[]? mapCount = null;
             int srcW = 0, srcH = 0;
             int nextTick = 0;
+
+            int bandRows = 0;
+            int flushedUpTo = 0;
+            double[]? sum = null;
+            int[]? count = null;
+            int[]? totalCount = null;
+
+            void FlushRow(int y)
+            {
+                int slotOff = (y % bandRows) * dstW;
+                int dstOff = y * dstW;
+                for (int x = 0; x < dstW; x++)
+                {
+                    int sIdx = slotOff + x;
+                    int dIdx = dstOff + x;
+                    int c = count![sIdx];
+                    int tc = totalCount![sIdx];
+
+                    if (landFractionOut != null)
+                        landFractionOut[dIdx] = tc > 0 ? (float)c / tc : 0f;
+
+                    hasSamples[dIdx] = c > 0;
+                    result[dIdx] = c > 0 ? (float)(sum![sIdx] / c) : 0f;
+                }
+
+                Array.Clear(sum!, slotOff, dstW);
+                Array.Clear(count!, slotOff, dstW);
+                Array.Clear(totalCount!, slotOff, dstW);
+            }
 
             StreamingPngDecoder.DecodeRows(pngStream, (sy, line) =>
             {
@@ -323,12 +402,24 @@ namespace WorldOrogenCore.Processing
                     srcH = line.Header.Height;
                     nextTick = Math.Max(1, srcH / 16);
                     ComputeXMapping(srcW, dstW, settings.CenterLongitudeDeg, settings.CropMinU, settings.CropMaxU, out mapStart, out mapCount);
+
+                    bandRows = ComputeBandRows(srcH, dstH, settings.CropMinV, settings.CropMaxV);
+                    int bandTotal = bandRows * dstW;
+                    sum = new double[bandTotal];
+                    count = new int[bandTotal];
+                    totalCount = new int[bandTotal];
                 }
 
                 ReportRowProgress(onRowProgress, sy, srcH, ref nextTick);
 
                 if (!TryGetYRange(sy, srcH, dstH, settings.CropMinV, settings.CropMaxV, out int ty0, out int tyCount))
                     return;
+
+                while (flushedUpTo < ty0)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
 
                 bool is16 = line.Header.BitDepth == 16;
                 double denom = is16 ? 65535.0 : 255.0;
@@ -345,42 +436,40 @@ namespace WorldOrogenCore.Processing
 
                     for (int dy = 0; dy < tyCount; dy++)
                     {
-                        int rowOff = (ty0 + dy) * dstW;
+                        int slotOff = ((ty0 + dy) % bandRows) * dstW;
                         for (int dx = 0; dx < txCount; dx++)
                         {
-                            int idx = rowOff + tx0 + dx;
-                            totalCount[idx]++;
+                            int idx = slotOff + tx0 + dx;
+                            totalCount![idx]++;
                             if (!isSeaZero)
                             {
-                                sum[idx] += val;
-                                count[idx]++;
+                                sum![idx] += val;
+                                count![idx]++;
                             }
                         }
                     }
                 }
             }, ct);
 
-            onRowProgress?.Invoke(1f);
-
-            float[] result = new float[total];
-            for (int i = 0; i < total; i++)
+            if (totalCount != null)
             {
-                if (landFractionOut != null)
-                    landFractionOut[i] = totalCount[i] > 0 ? (float)count[i] / totalCount[i] : 0f;
-
-                if (count[i] > 0)
-                    result[i] = (float)(sum[i] / count[i]);
-                else
-                    result[i] = 0f;
+                while (flushedUpTo < dstH)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
             }
 
-            FillEmptyCellsNearest(result, count, dstW, dstH, maxRadius: 2);
+            onRowProgress?.Invoke(1f);
+
+            FillEmptyCellsNearest(result, hasSamples, dstW, dstH, maxRadius: 2, ShouldWrapX(settings));
             return result;
         }
 
         /// <summary>
         /// Streams a categorical PNG (either 8-bit class index or Colour PNG via classifier delegate)
         /// using majority-vote mode over non-zero land classes so coastlines never bleed into ocean (0).
+        /// Uses a row-banded ring buffer so peak vote memory drops from hundreds of MB to ~2 MB on ultra-large maps.
         /// </summary>
         public static CategoricalResampleResult ResampleCategoricalIndex(
             Stream pngStream,
@@ -393,14 +482,55 @@ namespace WorldOrogenCore.Processing
             Action<float>? onRowProgress = null)
         {
             int total = dstW * dstH;
-            int[] votes = new int[total * classCount];
-            int[] seaVotes = new int[total];
-            int[] totalVotes = new int[total];
+            byte[] outClasses = new byte[total];
+            float[] seaFraction = new float[total];
+            bool[] hasSamples = new bool[total];
 
             int[]? mapStart = null;
             int[]? mapCount = null;
             int srcW = 0, srcH = 0;
             int nextTick = 0;
+
+            int bandRows = 0;
+            int flushedUpTo = 0;
+            int[]? votes = null;
+            int[]? seaVotes = null;
+            int[]? totalVotes = null;
+
+            void FlushRow(int y)
+            {
+                int slotRow = y % bandRows;
+                int slotCellOff = slotRow * dstW;
+                int slotVoteOff = slotCellOff * classCount;
+                int dstOff = y * dstW;
+
+                for (int x = 0; x < dstW; x++)
+                {
+                    int sCell = slotCellOff + x;
+                    int dCell = dstOff + x;
+                    int tv = totalVotes![sCell];
+                    hasSamples[dCell] = tv > 0;
+                    seaFraction[dCell] = tv > 0 ? (float)seaVotes![sCell] / tv : 1f;
+
+                    int baseOff = slotVoteOff + x * classCount;
+                    int bestClass = 0;
+                    int bestCount = 0;
+                    for (int c = 1; c < classCount; c++)
+                    {
+                        int v = votes![baseOff + c];
+                        if (v > bestCount)
+                        {
+                            bestCount = v;
+                            bestClass = c;
+                        }
+                    }
+                    outClasses[dCell] = (byte)bestClass;
+                }
+
+                Array.Clear(votes!, slotVoteOff, dstW * classCount);
+                Array.Clear(seaVotes!, slotCellOff, dstW);
+                Array.Clear(totalVotes!, slotCellOff, dstW);
+            }
 
             StreamingPngDecoder.DecodeRows(pngStream, (sy, line) =>
             {
@@ -410,12 +540,24 @@ namespace WorldOrogenCore.Processing
                     srcH = line.Header.Height;
                     nextTick = Math.Max(1, srcH / 16);
                     ComputeXMapping(srcW, dstW, settings.CenterLongitudeDeg, settings.CropMinU, settings.CropMaxU, out mapStart, out mapCount);
+
+                    bandRows = ComputeBandRows(srcH, dstH, settings.CropMinV, settings.CropMaxV);
+                    int bandTotal = bandRows * dstW;
+                    votes = new int[bandTotal * classCount];
+                    seaVotes = new int[bandTotal];
+                    totalVotes = new int[bandTotal];
                 }
 
                 ReportRowProgress(onRowProgress, sy, srcH, ref nextTick);
 
                 if (!TryGetYRange(sy, srcH, dstH, settings.CropMinV, settings.CropMaxV, out int ty0, out int tyCount))
                     return;
+
+                while (flushedUpTo < ty0)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
 
                 bool useColour = colourClassifier != null;
 
@@ -440,52 +582,37 @@ namespace WorldOrogenCore.Processing
 
                     for (int dy = 0; dy < tyCount; dy++)
                     {
-                        int rowOff = (ty0 + dy) * dstW;
+                        int slotOff = ((ty0 + dy) % bandRows) * dstW;
                         for (int dx = 0; dx < txCount; dx++)
                         {
-                            int idx = rowOff + tx0 + dx;
-                            totalVotes[idx]++;
+                            int idx = slotOff + tx0 + dx;
+                            totalVotes![idx]++;
                             if (cls == 0)
-                                seaVotes[idx]++;
+                                seaVotes![idx]++;
                             else
-                                votes[idx * classCount + cls]++;
+                                votes![idx * classCount + cls]++;
                         }
                     }
                 }
             }, ct);
 
-            onRowProgress?.Invoke(1f);
-
-            byte[] outClasses = new byte[total];
-            float[] seaFraction = new float[total];
-
-            for (int i = 0; i < total; i++)
+            if (totalVotes != null)
             {
-                int tv = totalVotes[i];
-                seaFraction[i] = tv > 0 ? (float)seaVotes[i] / tv : 1f;
-
-                int baseOff = i * classCount;
-                int bestClass = 0;
-                int bestCount = 0;
-                for (int c = 1; c < classCount; c++)
+                while (flushedUpTo < dstH)
                 {
-                    int v = votes[baseOff + c];
-                    if (v > bestCount)
-                    {
-                        bestCount = v;
-                        bestClass = c;
-                    }
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
                 }
-                outClasses[i] = (byte)bestClass;
             }
 
-            // Fill rare zero-hit cells from neighboring tiles.
-            FillEmptyByteNearest(outClasses, totalVotes, dstW, dstH, maxRadius: 2);
+            onRowProgress?.Invoke(1f);
+
+            FillEmptyByteNearest(outClasses, hasSamples, dstW, dstH, maxRadius: 2, ShouldWrapX(settings));
             return new CategoricalResampleResult(outClasses, seaFraction);
         }
 
         /// <summary>
-        /// Streams a World Orogen rivers RGBA PNG into compact per-tile hydrological metrics.
+        /// Streams a World Orogen rivers RGBA PNG into compact per-tile hydrological metrics using a row-banded ring buffer.
         /// Preserves thin 1px rivers via max-alpha tracking and separates lake fills from linear channels.
         /// </summary>
         public static RiverCellMetrics[] ResampleRiverMetrics(
@@ -498,16 +625,48 @@ namespace WorldOrogenCore.Processing
         {
             int total = dstW * dstH;
             var metrics = new RiverCellMetrics[total];
-            int[] totalCount = new int[total];
-            int[] waterCount = new int[total];
-            float[] permSum = new float[total];
-            float[] seasSum = new float[total];
-            float[] lakeSum = new float[total];
 
             int[]? mapStart = null;
             int[]? mapCount = null;
             int srcW = 0, srcH = 0;
             int nextTick = 0;
+
+            int bandRows = 0;
+            int flushedUpTo = 0;
+            float[]? maxAlpha = null;
+            int[]? totalCount = null;
+            int[]? waterCount = null;
+            float[]? permSum = null;
+            float[]? seasSum = null;
+            float[]? lakeSum = null;
+
+            void FlushRow(int y)
+            {
+                int slotOff = (y % bandRows) * dstW;
+                int dstOff = y * dstW;
+                for (int x = 0; x < dstW; x++)
+                {
+                    int sIdx = slotOff + x;
+                    int dIdx = dstOff + x;
+                    int tc = totalCount![sIdx];
+                    if (tc > 0)
+                    {
+                        float wc = Math.Max(1, waterCount![sIdx]);
+                        metrics[dIdx].MaxAlpha = maxAlpha![sIdx];
+                        metrics[dIdx].WaterPixelFraction = (float)waterCount[sIdx] / tc;
+                        metrics[dIdx].PermanentWeight = permSum![sIdx] / wc;
+                        metrics[dIdx].SeasonalWeight = seasSum![sIdx] / wc;
+                        metrics[dIdx].LakeWeight = lakeSum![sIdx] / wc;
+                    }
+                }
+
+                Array.Clear(maxAlpha!, slotOff, dstW);
+                Array.Clear(totalCount!, slotOff, dstW);
+                Array.Clear(waterCount!, slotOff, dstW);
+                Array.Clear(permSum!, slotOff, dstW);
+                Array.Clear(seasSum!, slotOff, dstW);
+                Array.Clear(lakeSum!, slotOff, dstW);
+            }
 
             StreamingPngDecoder.DecodeRows(pngStream, (sy, line) =>
             {
@@ -517,12 +676,27 @@ namespace WorldOrogenCore.Processing
                     srcH = line.Header.Height;
                     nextTick = Math.Max(1, srcH / 16);
                     ComputeXMapping(srcW, dstW, settings.CenterLongitudeDeg, settings.CropMinU, settings.CropMaxU, out mapStart, out mapCount);
+
+                    bandRows = ComputeBandRows(srcH, dstH, settings.CropMinV, settings.CropMaxV);
+                    int bandTotal = bandRows * dstW;
+                    maxAlpha = new float[bandTotal];
+                    totalCount = new int[bandTotal];
+                    waterCount = new int[bandTotal];
+                    permSum = new float[bandTotal];
+                    seasSum = new float[bandTotal];
+                    lakeSum = new float[bandTotal];
                 }
 
                 ReportRowProgress(onRowProgress, sy, srcH, ref nextTick);
 
                 if (!TryGetYRange(sy, srcH, dstH, settings.CropMinV, settings.CropMaxV, out int ty0, out int tyCount))
                     return;
+
+                while (flushedUpTo < ty0)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
 
                 for (int sx = 0; sx < srcW; sx++)
                 {
@@ -536,49 +710,44 @@ namespace WorldOrogenCore.Processing
 
                     for (int dy = 0; dy < tyCount; dy++)
                     {
-                        int rowOff = (ty0 + dy) * dstW;
+                        int slotOff = ((ty0 + dy) % bandRows) * dstW;
                         for (int dx = 0; dx < txCount; dx++)
                         {
-                            int idx = rowOff + tx0 + dx;
-                            totalCount[idx]++;
+                            int idx = slotOff + tx0 + dx;
+                            totalCount![idx]++;
                             if (isWater)
                             {
-                                waterCount[idx]++;
-                                if (alpha01 > metrics[idx].MaxAlpha)
-                                    metrics[idx].MaxAlpha = alpha01;
+                                waterCount![idx]++;
+                                if (alpha01 > maxAlpha![idx])
+                                    maxAlpha[idx] = alpha01;
                                 if (isLakeColor)
-                                    lakeSum[idx] += alpha01;
+                                    lakeSum![idx] += alpha01;
                                 else if (isPermanent)
-                                    permSum[idx] += alpha01;
+                                    permSum![idx] += alpha01;
                                 else if (isSeasonal)
-                                    seasSum[idx] += alpha01;
+                                    seasSum![idx] += alpha01;
                             }
                         }
                     }
                 }
             }, ct);
 
-            onRowProgress?.Invoke(1f);
-
-            for (int i = 0; i < total; i++)
+            if (totalCount != null)
             {
-                int tc = totalCount[i];
-                if (tc > 0)
+                while (flushedUpTo < dstH)
                 {
-                    metrics[i].WaterPixelFraction = (float)waterCount[i] / tc;
-                    float wc = Math.Max(1, waterCount[i]);
-                    metrics[i].PermanentWeight = permSum[i] / wc;
-                    metrics[i].SeasonalWeight = seasSum[i] / wc;
-                    metrics[i].LakeWeight = lakeSum[i] / wc;
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
                 }
             }
 
+            onRowProgress?.Invoke(1f);
             return metrics;
         }
 
         /// <summary>
         /// Streams an 8-bit or 16-bit deposit richness mask combining max-pooling (to preserve narrow ore districts)
-        /// with area-weighted mean (0..1).
+        /// with area-weighted mean (0..1) using a row-banded ring buffer.
         /// </summary>
         public static float[] ResampleMaxRichness(
             Stream pngStream,
@@ -589,14 +758,35 @@ namespace WorldOrogenCore.Processing
             Action<float>? onRowProgress = null)
         {
             int total = dstW * dstH;
-            float[] maxVal = new float[total];
-            double[] sum = new double[total];
-            int[] count = new int[total];
+            float[] result = new float[total];
 
             int[]? mapStart = null;
             int[]? mapCount = null;
             int srcW = 0, srcH = 0;
             int nextTick = 0;
+
+            int bandRows = 0;
+            int flushedUpTo = 0;
+            float[]? maxVal = null;
+            double[]? sum = null;
+            int[]? count = null;
+
+            void FlushRow(int y)
+            {
+                int slotOff = (y % bandRows) * dstW;
+                int dstOff = y * dstW;
+                for (int x = 0; x < dstW; x++)
+                {
+                    int sIdx = slotOff + x;
+                    int dIdx = dstOff + x;
+                    float mean = count![sIdx] > 0 ? (float)(sum![sIdx] / count[sIdx]) : 0f;
+                    result[dIdx] = 0.65f * maxVal![sIdx] + 0.35f * mean;
+                }
+
+                Array.Clear(maxVal!, slotOff, dstW);
+                Array.Clear(sum!, slotOff, dstW);
+                Array.Clear(count!, slotOff, dstW);
+            }
 
             StreamingPngDecoder.DecodeRows(pngStream, (sy, line) =>
             {
@@ -606,12 +796,24 @@ namespace WorldOrogenCore.Processing
                     srcH = line.Header.Height;
                     nextTick = Math.Max(1, srcH / 16);
                     ComputeXMapping(srcW, dstW, settings.CenterLongitudeDeg, settings.CropMinU, settings.CropMaxU, out mapStart, out mapCount);
+
+                    bandRows = ComputeBandRows(srcH, dstH, settings.CropMinV, settings.CropMaxV);
+                    int bandTotal = bandRows * dstW;
+                    maxVal = new float[bandTotal];
+                    sum = new double[bandTotal];
+                    count = new int[bandTotal];
                 }
 
                 ReportRowProgress(onRowProgress, sy, srcH, ref nextTick);
 
                 if (!TryGetYRange(sy, srcH, dstH, settings.CropMinV, settings.CropMaxV, out int ty0, out int tyCount))
                     return;
+
+                while (flushedUpTo < ty0)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
 
                 bool is16 = line.Header.BitDepth == 16;
                 float denom = is16 ? 65535f : 255f;
@@ -626,32 +828,34 @@ namespace WorldOrogenCore.Processing
 
                     for (int dy = 0; dy < tyCount; dy++)
                     {
-                        int rowOff = (ty0 + dy) * dstW;
+                        int slotOff = ((ty0 + dy) % bandRows) * dstW;
                         for (int dx = 0; dx < txCount; dx++)
                         {
-                            int idx = rowOff + tx0 + dx;
-                            if (v > maxVal[idx]) maxVal[idx] = v;
-                            sum[idx] += v;
-                            count[idx]++;
+                            int idx = slotOff + tx0 + dx;
+                            if (v > maxVal![idx]) maxVal[idx] = v;
+                            sum![idx] += v;
+                            count![idx]++;
                         }
                     }
                 }
             }, ct);
 
-            onRowProgress?.Invoke(1f);
-
-            float[] result = new float[total];
-            for (int i = 0; i < total; i++)
+            if (count != null)
             {
-                float mean = count[i] > 0 ? (float)(sum[i] / count[i]) : 0f;
-                result[i] = 0.65f * maxVal[i] + 0.35f * mean;
+                while (flushedUpTo < dstH)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
             }
+
+            onRowProgress?.Invoke(1f);
             return result;
         }
 
         /// <summary>
-        /// Streams any RGB/RGBA PNG into an area-averaged RGB8 buffer (length dstW * dstH * 3).
-        /// Used for Satellite, ColorMap, and Colour fallback analysis.
+        /// Streams any RGB/RGBA PNG into an area-averaged RGB8 buffer (length dstW * dstH * 3)
+        /// using a row-banded ring buffer. Used for Satellite, ColorMap, and Colour fallback analysis.
         /// </summary>
         public static byte[] ResampleRgbMean(
             Stream pngStream,
@@ -662,15 +866,42 @@ namespace WorldOrogenCore.Processing
             Action<float>? onRowProgress = null)
         {
             int total = dstW * dstH;
-            double[] sumR = new double[total];
-            double[] sumG = new double[total];
-            double[] sumB = new double[total];
-            int[] count = new int[total];
+            byte[] rgb = new byte[total * 3];
 
             int[]? mapStart = null;
             int[]? mapCount = null;
             int srcW = 0, srcH = 0;
             int nextTick = 0;
+
+            int bandRows = 0;
+            int flushedUpTo = 0;
+            double[]? sumR = null;
+            double[]? sumG = null;
+            double[]? sumB = null;
+            int[]? count = null;
+
+            void FlushRow(int y)
+            {
+                int slotOff = (y % bandRows) * dstW;
+                int dstOff = y * dstW;
+                for (int x = 0; x < dstW; x++)
+                {
+                    int sIdx = slotOff + x;
+                    int dIdx = dstOff + x;
+                    int c = count![sIdx];
+                    if (c > 0)
+                    {
+                        rgb[dIdx * 3] = (byte)Math.Round(sumR![sIdx] / c);
+                        rgb[dIdx * 3 + 1] = (byte)Math.Round(sumG![sIdx] / c);
+                        rgb[dIdx * 3 + 2] = (byte)Math.Round(sumB![sIdx] / c);
+                    }
+                }
+
+                Array.Clear(sumR!, slotOff, dstW);
+                Array.Clear(sumG!, slotOff, dstW);
+                Array.Clear(sumB!, slotOff, dstW);
+                Array.Clear(count!, slotOff, dstW);
+            }
 
             StreamingPngDecoder.DecodeRows(pngStream, (sy, line) =>
             {
@@ -680,12 +911,25 @@ namespace WorldOrogenCore.Processing
                     srcH = line.Header.Height;
                     nextTick = Math.Max(1, srcH / 16);
                     ComputeXMapping(srcW, dstW, settings.CenterLongitudeDeg, settings.CropMinU, settings.CropMaxU, out mapStart, out mapCount);
+
+                    bandRows = ComputeBandRows(srcH, dstH, settings.CropMinV, settings.CropMaxV);
+                    int bandTotal = bandRows * dstW;
+                    sumR = new double[bandTotal];
+                    sumG = new double[bandTotal];
+                    sumB = new double[bandTotal];
+                    count = new int[bandTotal];
                 }
 
                 ReportRowProgress(onRowProgress, sy, srcH, ref nextTick);
 
                 if (!TryGetYRange(sy, srcH, dstH, settings.CropMinV, settings.CropMaxV, out int ty0, out int tyCount))
                     return;
+
+                while (flushedUpTo < ty0)
+                {
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
+                }
 
                 for (int sx = 0; sx < srcW; sx++)
                 {
@@ -697,43 +941,82 @@ namespace WorldOrogenCore.Processing
 
                     for (int dy = 0; dy < tyCount; dy++)
                     {
-                        int rowOff = (ty0 + dy) * dstW;
+                        int slotOff = ((ty0 + dy) % bandRows) * dstW;
                         for (int dx = 0; dx < txCount; dx++)
                         {
-                            int idx = rowOff + tx0 + dx;
-                            sumR[idx] += r;
-                            sumG[idx] += g;
-                            sumB[idx] += b;
-                            count[idx]++;
+                            int idx = slotOff + tx0 + dx;
+                            sumR![idx] += r;
+                            sumG![idx] += g;
+                            sumB![idx] += b;
+                            count![idx]++;
                         }
                     }
                 }
             }, ct);
 
-            onRowProgress?.Invoke(1f);
-
-            byte[] rgb = new byte[total * 3];
-            for (int i = 0; i < total; i++)
+            if (count != null)
             {
-                int c = count[i];
-                if (c > 0)
+                while (flushedUpTo < dstH)
                 {
-                    rgb[i * 3] = (byte)Math.Round(sumR[i] / c);
-                    rgb[i * 3 + 1] = (byte)Math.Round(sumG[i] / c);
-                    rgb[i * 3 + 2] = (byte)Math.Round(sumB[i] / c);
+                    FlushRow(flushedUpTo);
+                    flushedUpTo++;
                 }
             }
+
+            onRowProgress?.Invoke(1f);
             return rgb;
         }
 
-        private static void FillEmptyCellsNearest(float[] values, int[] counts, int w, int h, int maxRadius)
+        /// <summary>
+        /// Compensates World Orogen land-only layers (aridity, growing season, snow, iceSheet) whose ocean pixels
+        /// are exported as 0/NaN, preventing coastal values from being diluted by ocean fraction during downscaling.
+        /// </summary>
+        public static void CorrectLandMaskedScalar(float[] values, float[] landFraction, float maxValue)
+        {
+            if (values == null || landFraction == null) return;
+            int len = Math.Min(values.Length, landFraction.Length);
+            for (int i = 0; i < len; i++)
+            {
+                float lf = landFraction[i];
+                if (lf >= 0.15f && lf < 0.99f)
+                {
+                    float adjusted = values[i] / lf;
+                    if (adjusted < 0f) adjusted = 0f;
+                    else if (adjusted > maxValue) adjusted = maxValue;
+                    values[i] = adjusted;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Compensates World Orogen sea-only layers (seaIce) whose land pixels are exported as 0,
+        /// preventing coastal sea values from being diluted by land fraction during downscaling.
+        /// </summary>
+        public static void CorrectSeaMaskedScalar(float[] values, float[] landFraction, float maxValue)
+        {
+            if (values == null || landFraction == null) return;
+            int len = Math.Min(values.Length, landFraction.Length);
+            for (int i = 0; i < len; i++)
+            {
+                float seaFrac = 1f - landFraction[i];
+                if (seaFrac >= 0.15f && seaFrac < 0.99f)
+                {
+                    float adjusted = values[i] / seaFrac;
+                    if (adjusted < 0f) adjusted = 0f;
+                    else if (adjusted > maxValue) adjusted = maxValue;
+                    values[i] = adjusted;
+                }
+            }
+        }
+
+        private static void FillEmptyCellsNearest(float[] values, bool[] hasSamples, int w, int h, int maxRadius, bool wrapX)
         {
             for (int y = 0; y < h; y++)
             {
                 for (int x = 0; x < w; x++)
                 {
                     int idx = y * w + x;
-                    if (counts[idx] > 0) continue;
+                    if (hasSamples[idx]) continue;
                     for (int r = 1; r <= maxRadius; r++)
                     {
                         bool found = false;
@@ -745,9 +1028,18 @@ namespace WorldOrogenCore.Processing
                             if (ny < 0 || ny >= h) continue;
                             for (int dx = -r; dx <= r; dx++)
                             {
-                                int nx = (x + dx + w) % w;
+                                int nx = x + dx;
+                                if (wrapX)
+                                {
+                                    nx = (nx + w) % w;
+                                }
+                                else if (nx < 0 || nx >= w)
+                                {
+                                    continue;
+                                }
+
                                 int ni = ny * w + nx;
-                                if (counts[ni] > 0)
+                                if (hasSamples[ni])
                                 {
                                     s += values[ni];
                                     n++;
@@ -765,14 +1057,14 @@ namespace WorldOrogenCore.Processing
             }
         }
 
-        private static void FillEmptyByteNearest(byte[] values, int[] counts, int w, int h, int maxRadius)
+        private static void FillEmptyByteNearest(byte[] values, bool[] hasSamples, int w, int h, int maxRadius, bool wrapX)
         {
             for (int y = 0; y < h; y++)
             {
                 for (int x = 0; x < w; x++)
                 {
                     int idx = y * w + x;
-                    if (counts[idx] > 0) continue;
+                    if (hasSamples[idx]) continue;
                     for (int r = 1; r <= maxRadius; r++)
                     {
                         bool found = false;
@@ -782,9 +1074,18 @@ namespace WorldOrogenCore.Processing
                             if (ny < 0 || ny >= h) continue;
                             for (int dx = -r; dx <= r; dx++)
                             {
-                                int nx = (x + dx + w) % w;
+                                int nx = x + dx;
+                                if (wrapX)
+                                {
+                                    nx = (nx + w) % w;
+                                }
+                                else if (nx < 0 || nx >= w)
+                                {
+                                    continue;
+                                }
+
                                 int ni = ny * w + nx;
-                                if (counts[ni] > 0 && values[ni] > 0)
+                                if (hasSamples[ni] && values[ni] > 0)
                                 {
                                     values[idx] = values[ni];
                                     found = true;

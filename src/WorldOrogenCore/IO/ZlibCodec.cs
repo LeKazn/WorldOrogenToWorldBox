@@ -168,5 +168,83 @@ namespace WorldOrogenCore.IO
                 base.Dispose(disposing);
             }
         }
+
+        /// <summary>
+        /// Streaming RFC 1950 zlib compressor wrapping DeflateStream and tracking Adler-32 incrementally.
+        /// Disposes DeflateStream before appending the big-endian Adler-32 trailer.
+        /// </summary>
+        public sealed class ZlibCompressStream : Stream
+        {
+            private readonly Stream _target;
+            private readonly bool _leaveOpen;
+            private readonly DeflateStream _deflate;
+            private readonly Adler32 _adler;
+            private bool _disposed;
+
+            public ZlibCompressStream(Stream target, CompressionLevel level = CompressionLevel.Fastest, bool leaveOpen = true)
+            {
+                _target = target ?? throw new ArgumentNullException(nameof(target));
+                _leaveOpen = leaveOpen;
+
+                // RFC 1950 header: CMF=0x78 (deflate, 32K window). FLG chosen so (CMF*256 + FLG) % 31 == 0.
+                byte cmf = 0x78;
+                byte flg = level == CompressionLevel.Optimal ? (byte)0x9C : (byte)0x01;
+                _target.WriteByte(cmf);
+                _target.WriteByte(flg);
+
+                _deflate = new DeflateStream(_target, level, leaveOpen: true);
+                _adler = new Adler32();
+            }
+
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush()
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(ZlibCompressStream));
+                _deflate.Flush();
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(ZlibCompressStream));
+                if (buffer == null) throw new ArgumentNullException(nameof(buffer));
+                if (count <= 0) return;
+                _adler.Update(buffer, offset, count);
+                _deflate.Write(buffer, offset, count);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (!_disposed && disposing)
+                {
+                    _disposed = true;
+                    // Flush and finalize the deflate stream BEFORE writing the Adler-32 trailer.
+                    _deflate.Dispose();
+
+                    uint adler = _adler.Value;
+                    _target.WriteByte((byte)((adler >> 24) & 0xFF));
+                    _target.WriteByte((byte)((adler >> 16) & 0xFF));
+                    _target.WriteByte((byte)((adler >> 8) & 0xFF));
+                    _target.WriteByte((byte)(adler & 0xFF));
+                    _target.Flush();
+
+                    if (!_leaveOpen)
+                        _target.Dispose();
+                }
+                base.Dispose(disposing);
+            }
+        }
     }
 }

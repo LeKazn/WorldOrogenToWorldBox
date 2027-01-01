@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using WorldOrogenCore.Output;
 
@@ -21,8 +22,26 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             Action<string> onLog)
         {
             if (blueprint == null) yield break;
+            yield return PopulateCoroutine(
+                blueprint.HeightTiles,
+                blueprint.Minerals,
+                blueprint.Flora,
+                blueprint.Wildlife,
+                isCancelled,
+                onProgress,
+                onLog);
+        }
 
-            int h = blueprint.HeightTiles;
+        public static IEnumerator PopulateCoroutine(
+            int heightTiles,
+            IReadOnlyList<MineralPlacement> minerals,
+            IReadOnlyList<FloraPlacement> flora,
+            IReadOnlyList<WildlifePlacement> wildlife,
+            Func<bool> isCancelled,
+            Action<float, string> onProgress,
+            Action<string> onLog)
+        {
+            int h = heightTiles;
             var sw = new Stopwatch();
             int warningsLogged = 0;
 
@@ -31,7 +50,6 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             int wildlifePlaced = 0;
 
             // Step 1: Mineral deposits (progress 0.65 .. 0.77)
-            var minerals = blueprint.Minerals;
             int mineralTotal = minerals != null ? minerals.Count : 0;
             sw.Restart();
             for (int i = 0; i < mineralTotal; i++)
@@ -69,7 +87,6 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             }
 
             // Step 2: Trees, bushes, and biome flora (progress 0.77 .. 0.92)
-            var flora = blueprint.Flora;
             int floraTotal = flora != null ? flora.Count : 0;
             sw.Restart();
             for (int i = 0; i < floraTotal; i++)
@@ -107,7 +124,6 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             }
 
             // Step 3: Native wildlife spawning (progress 0.92 .. 0.99)
-            var wildlife = blueprint.Wildlife;
             int wildlifeTotal = wildlife != null ? wildlife.Count : 0;
             sw.Restart();
             for (int i = 0; i < wildlifeTotal; i++)

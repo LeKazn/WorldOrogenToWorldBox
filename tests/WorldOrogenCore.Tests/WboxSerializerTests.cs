@@ -68,6 +68,8 @@ namespace WorldOrogenCore.Tests
 
             byte[] jsonBytes = ZlibCodec.Decompress(wbox);
             string json = Encoding.UTF8.GetString(jsonBytes);
+            string directJson = WboxSerializer.SerializeToJson(bp);
+            Assert.Equal(directJson, json);
 
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;

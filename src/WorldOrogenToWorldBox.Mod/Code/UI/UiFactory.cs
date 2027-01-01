@@ -357,6 +357,32 @@ namespace WorldOrogenToWorldBox.Mod.UI
             valueLabel = val;
         }
 
+        public static void CreateChunkStepperRow(
+            Transform parent,
+            string name,
+            string label,
+            Func<string> valueProvider,
+            Action<int> onDelta,
+            out Text valueLabel)
+        {
+            RectTransform row = CreateRow(parent, name, 20f, 2f);
+            var lbl = CreateLabel(row, "Label", label, 8, TextAnchor.MiddleLeft, TextPrimary, 18f);
+            lbl.GetComponent<LayoutElement>().flexibleWidth = 1f;
+
+            CreateActionButton(row, "Dec4", "-4", () => onDelta(-4), 22f, 18f);
+            CreateActionButton(row, "Dec1", "-", () => onDelta(-1), 18f, 18f);
+
+            Text val = CreateLabel(row, "Val", valueProvider(), 7, TextAnchor.MiddleCenter, TextPrimary, 18f);
+            var vle = val.GetComponent<LayoutElement>();
+            vle.minWidth = 60f;
+            vle.preferredWidth = 64f;
+            vle.flexibleWidth = 0f;
+
+            CreateActionButton(row, "Inc1", "+", () => onDelta(1), 18f, 18f);
+            CreateActionButton(row, "Inc4", "+4", () => onDelta(4), 22f, 18f);
+            valueLabel = val;
+        }
+
         public static RectTransform CreateScrollArea(Transform parent, string name, float preferredHeight = 110f)
         {
             return CreateScrollArea(parent, name, preferredHeight, out _);

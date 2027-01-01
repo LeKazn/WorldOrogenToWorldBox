@@ -41,6 +41,8 @@ namespace WorldOrogenCore.Processing
     /// </summary>
     public static class DepositClassifier
     {
+        public const int AbsoluteMineralCap = 18000;
+
         private static readonly Regex GeoFeatureRegex = new Regex(
             @"\{[^{}]*?""coordinates""\s*:\s*\[\s*([−\-+]?\d+(?:\.\d+)?)\s*,\s*([−\-+]?\d+(?:\.\d+)?)\s*\][^{}]*?\}",
             RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.CultureInvariant);
@@ -331,8 +333,10 @@ namespace WorldOrogenCore.Processing
             if (density <= 0.001f)
                 return new DepositPlanningResult(placements, scores[MineralKind.Gems]);
 
-            // Minimum spacing between mineral nodes scales inversely with density (3..7 tiles).
+            // Minimum spacing between mineral nodes scales inversely with density (3..7 tiles) and grows slightly on huge maps.
             int minSpacing = Math.Max(3, (int)Math.Round(7 - density * 4));
+            if (total > 4000000) minSpacing += 2;
+            else if (total > 1500000) minSpacing += 1;
             var occupied = new bool[total];
             float threshold = 0.58f - density * 0.30f; // 0.58 sparse .. 0.28 dense
 
@@ -372,6 +376,44 @@ namespace WorldOrogenCore.Processing
                         placements.Add(new MineralPlacement(x, y, kind, field[i]));
                     }
                 }
+            }
+
+            if (placements.Count > AbsoluteMineralCap)
+            {
+                var rare = new List<MineralPlacement>();
+                var common = new List<MineralPlacement>();
+                for (int i = 0; i < placements.Count; i++)
+                {
+                    var p = placements[i];
+                    if (p.Kind == MineralKind.Gems || p.Kind == MineralKind.Gold || p.Kind == MineralKind.Silver)
+                        rare.Add(p);
+                    else
+                        common.Add(p);
+                }
+
+                var capped = new List<MineralPlacement>(AbsoluteMineralCap);
+                if (rare.Count >= AbsoluteMineralCap)
+                {
+                    double step = (double)rare.Count / AbsoluteMineralCap;
+                    for (int k = 0; k < AbsoluteMineralCap; k++)
+                        capped.Add(rare[Math.Min(rare.Count - 1, (int)(k * step))]);
+                }
+                else
+                {
+                    capped.AddRange(rare);
+                    int remaining = AbsoluteMineralCap - rare.Count;
+                    if (common.Count <= remaining)
+                    {
+                        capped.AddRange(common);
+                    }
+                    else
+                    {
+                        double step = (double)common.Count / remaining;
+                        for (int k = 0; k < remaining; k++)
+                            capped.Add(common[Math.Min(common.Count - 1, (int)(k * step))]);
+                    }
+                }
+                placements = capped;
             }
 
             return new DepositPlanningResult(placements, scores[MineralKind.Gems]);

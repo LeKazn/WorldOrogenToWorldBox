@@ -173,6 +173,7 @@ namespace WorldOrogenCore.Processing
 
                 // ── 3. Climate / Biomes (Köppen, Satellite, Temperature, Precip, Aridity, Growing) ──
                 byte[]? koppenIndices = null;
+                float[]? koppenLandFrac = null;
                 var koppenLayer = manifest.PickBest(LayerKind.Koppen, season, disabled);
                 if (koppenLayer != null)
                 {
@@ -186,6 +187,8 @@ namespace WorldOrogenCore.Processing
                     using (var s = source.OpenEntry(koppenLayer.RelativePath))
                         res = BandedResampler.ResampleCategoricalIndex(s, w, h, OrogenLayerCatalog.KoppenClasses.Length, classifier, settings, ct);
                     koppenIndices = res.Classes;
+                    koppenLandFrac = new float[total];
+                    for (int i = 0; i < total; i++) koppenLandFrac[i] = 1f - res.SeaFraction[i];
                     stats.ActiveLayersSummary.Add($"Biomes: {koppenLayer.FileName} ({koppenLayer.Variant})");
 
                     if (heightmapRes == null && landHeightKm == null && landMask01 == null && fallbackIsLand == null)
@@ -243,6 +246,21 @@ namespace WorldOrogenCore.Processing
                         stats.ActiveLayersSummary.Add($"Ice (Colour): {iceColour.FileName}");
                     }
                 }
+
+                // De-dilute World Orogen land-only / sea-only scalars exported as 0/NaN across coastlines.
+                float[]? zeroKmLandFrac = landMask01
+                    ?? (Math.Abs(settings.SeaLevelOffsetKm) < 0.0005 ? heightmapRes?.LandFraction : null)
+                    ?? landHeightFrac
+                    ?? koppenLandFrac;
+                if (zeroKmLandFrac != null)
+                {
+                    if (aridity != null) BandedResampler.CorrectLandMaskedScalar(aridity, zeroKmLandFrac, 5f);
+                    if (growing != null) BandedResampler.CorrectLandMaskedScalar(growing, zeroKmLandFrac, 12f);
+                    if (iceSheet != null) BandedResampler.CorrectLandMaskedScalar(iceSheet, zeroKmLandFrac, 1f);
+                    if (snowCover != null) BandedResampler.CorrectLandMaskedScalar(snowCover, zeroKmLandFrac, 1f);
+                    if (seaIce != null) BandedResampler.CorrectSeaMaskedScalar(seaIce, zeroKmLandFrac, 1f);
+                }
+                koppenLandFrac = null;
 
                 // ── 5. Geology: Rocks, Deposit Masks, Districts ──
                 byte[]? rockIndices = null;
@@ -345,16 +363,37 @@ namespace WorldOrogenCore.Processing
                 var terrain = TerrainClassifier.Classify(
                     w, h, null, landHeightKm, landHeightFrac, landMask01, fallbackIsLand, fallbackElevKm, riverMetrics, settings, heightmapRes);
 
-                float[] gemHotspots = DepositClassifier.BuildGemHotspots(total, depositMasks);
+                // Release large relief/river intermediates immediately before biome/deposit work.
+                heightmapRes = null;
+                landHeightKm = null;
+                landHeightFrac = null;
+                landMask01 = null;
+                fallbackIsLand = null;
+                fallbackElevKm = null;
+                riverMetrics = null;
+
+                float[]? gemHotspots = DepositClassifier.BuildGemHotspots(total, depositMasks);
 
                 ct.ThrowIfCancellationRequested();
                 progress?.Report(new ImportProgress(0.89f, "Classifying biomes and ice..."));
                 var biomes = BiomeClassifier.Classify(
                     terrain, koppenIndices, tempC, precipMm, aridity, growing, iceSheet, snowCover, seaIce, rockIndices, satelliteRgb, gemHotspots, settings);
 
+                koppenIndices = null;
+                tempC = null;
+                growing = null;
+                iceSheet = null;
+                snowCover = null;
+                seaIce = null;
+                gemHotspots = null;
+
                 ct.ThrowIfCancellationRequested();
                 progress?.Report(new ImportProgress(0.93f, "Planning mineral deposits..."));
                 var deposits = DepositClassifier.Plan(terrain, biomes, depositMasks, districts, rockIndices, settings);
+
+                depositMasks.Clear();
+                rockIndices = null;
+                districts = null;
 
                 ct.ThrowIfCancellationRequested();
                 progress?.Report(new ImportProgress(0.96f, "Planning flora and wildlife..."));

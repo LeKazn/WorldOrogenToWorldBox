@@ -113,9 +113,14 @@ namespace WorldOrogenCore.Tests
                 "soil_low:crystal_low", "soil_high:crystal_high",
                 "soil_low:flower_low", "soil_high:flower_high",
                 "soil_low:clover_low", "soil_high:clover_high",
+                "soil_low:enchanted_low", "soil_high:enchanted_high",
+                "soil_low:mushroom_low", "soil_high:mushroom_high",
+                "soil_low:lemon_low", "soil_high:lemon_high",
+                "soil_low:celestial_low", "soil_high:celestial_high",
+                "soil_low:garlic_low", "soil_high:garlic_high",
             };
 
-            const int w = 64, h = 32;
+            const int w = 128, h = 64;
             int total = w * h;
             float[] elev = new float[total];
             byte[] koppen = new byte[total];
@@ -131,12 +136,24 @@ namespace WorldOrogenCore.Tests
                 for (int x = 0; x < w; x++)
                 {
                     int i = y * w + x;
-                    elev[i] = elevSamples[x % elevSamples.Length];
-                    koppen[i] = (byte)(i % OrogenLayerCatalog.KoppenClasses.Length);
-                    precip[i] = (y % 2 == 0) ? 260f : 30f;
-                    aridity[i] = (x % 3 == 0) ? 0.08f : 1.5f;
+                    // Mix a large monotonous lowland region with relief bands covering every tile class.
+                    if (x >= 16 && x < 72 && y >= 14 && y < 48)
+                    {
+                        elev[i] = 0.5f;
+                        koppen[i] = (y < 30) ? (byte)9 /* Cfb */ : (byte)4 /* BWh */;
+                        precip[i] = 100f;
+                        aridity[i] = (y < 30) ? 1.5f : 0.08f;
+                        rocks[i] = 8;
+                    }
+                    else
+                    {
+                        elev[i] = elevSamples[x % elevSamples.Length];
+                        koppen[i] = (byte)(i % OrogenLayerCatalog.KoppenClasses.Length);
+                        precip[i] = (y % 2 == 0) ? 260f : 30f;
+                        aridity[i] = (x % 3 == 0) ? 0.08f : 1.5f;
+                        rocks[i] = (byte)(x % OrogenLayerCatalog.RockTypes.Length);
+                    }
                     seaIce[i] = (y < 4) ? 0.9f : 0f;
-                    rocks[i] = (byte)(x % OrogenLayerCatalog.RockTypes.Length);
                     gems[i] = (x % 17 == 0) ? 0.95f : 0f;
                 }
             }

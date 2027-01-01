@@ -104,7 +104,17 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 ct.ThrowIfCancellationRequested();
                 progressSink.Report(new ImportProgress(0.98f, "Compressing .wbox payload..."));
                 byte[] bytes = WboxSerializer.SerializeToWboxBytes(bp);
-                return new GeneratedPayload(bp, bytes);
+                // Keep only lightweight post-load plan so tile/biome/frozen arrays are immediately GC-eligible.
+                var plan = new PostLoadPlan(
+                    bp.WidthChunks,
+                    bp.HeightChunks,
+                    bp.WidthTiles,
+                    bp.HeightTiles,
+                    bp.Minerals,
+                    bp.Flora,
+                    bp.Wildlife,
+                    bp.Stats);
+                return new GeneratedPayload(plan, bytes);
             }, ct);
 
             while (!buildTask.IsCompleted)
@@ -142,6 +152,12 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             }
 
             GeneratedPayload payload = buildTask.Result;
+            PostLoadPlan plan = payload.Plan;
+            if ((long)plan.WidthChunks * plan.HeightChunks >= 400)
+            {
+                GC.Collect();
+            }
+
             Report(0.58f, "Loading world into WorldBox...", onProgress);
 
             try
@@ -153,6 +169,10 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 ModEntry.LogError("SaveManager.loadMapFromBytes failed: " + ex);
                 Finish(false, "Failed to load .wbox: " + ex.Message, onProgress, onCompleted);
                 yield break;
+            }
+            finally
+            {
+                payload.WboxBytes = null;
             }
 
             // Allow SmoothLoader to spin up cleanly before waiting for map load completion.
@@ -174,15 +194,18 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             yield return null;
             yield return null;
 
-            if (MapBox.width != payload.Blueprint.WidthTiles || MapBox.height != payload.Blueprint.HeightTiles)
+            if (MapBox.width != plan.WidthTiles || MapBox.height != plan.HeightTiles)
             {
-                ModEntry.LogWarning($"Loaded map dimensions ({MapBox.width}x{MapBox.height}) differ from blueprint ({payload.Blueprint.WidthTiles}x{payload.Blueprint.HeightTiles}).");
+                ModEntry.LogWarning($"Loaded map dimensions ({MapBox.width}x{MapBox.height}) differ from blueprint ({plan.WidthTiles}x{plan.HeightTiles}).");
             }
 
             Report(0.65f, "Populating minerals, flora, and wildlife...", onProgress);
 
             yield return PostLoadPopulator.PopulateCoroutine(
-                payload.Blueprint,
+                plan.HeightTiles,
+                plan.Minerals,
+                plan.Flora,
+                plan.Wildlife,
                 () => _cancelRequested,
                 (p, stage) => Report(p, stage, onProgress),
                 msg => ModEntry.LogInfo(msg));
@@ -193,8 +216,8 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 yield break;
             }
 
-            var st = payload.Blueprint.Stats;
-            string doneMsg = $"World ready ({payload.Blueprint.WidthChunks}x{payload.Blueprint.HeightChunks} chunks, {st.MineralCount} minerals, {st.FloraCount} flora, {st.WildlifeCount} wildlife).";
+            var st = plan.Stats;
+            string doneMsg = $"World ready ({plan.WidthChunks}x{plan.HeightChunks} chunks, {st.MineralCount} minerals, {st.FloraCount} flora, {st.WildlifeCount} wildlife).";
             ModEntry.LogInfo(doneMsg);
             Finish(true, doneMsg, onProgress, onCompleted);
         }
@@ -270,14 +293,46 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             };
         }
 
+        private sealed class PostLoadPlan
+        {
+            public readonly int WidthChunks;
+            public readonly int HeightChunks;
+            public readonly int WidthTiles;
+            public readonly int HeightTiles;
+            public readonly IReadOnlyList<MineralPlacement> Minerals;
+            public readonly IReadOnlyList<FloraPlacement> Flora;
+            public readonly IReadOnlyList<WildlifePlacement> Wildlife;
+            public readonly BlueprintStats Stats;
+
+            public PostLoadPlan(
+                int widthChunks,
+                int heightChunks,
+                int widthTiles,
+                int heightTiles,
+                IReadOnlyList<MineralPlacement> minerals,
+                IReadOnlyList<FloraPlacement> flora,
+                IReadOnlyList<WildlifePlacement> wildlife,
+                BlueprintStats stats)
+            {
+                WidthChunks = widthChunks;
+                HeightChunks = heightChunks;
+                WidthTiles = widthTiles;
+                HeightTiles = heightTiles;
+                Minerals = minerals;
+                Flora = flora;
+                Wildlife = wildlife;
+                Stats = stats;
+            }
+        }
+
         private sealed class GeneratedPayload
         {
-            public readonly WorldBlueprint Blueprint;
-            public readonly byte[] WboxBytes;
+            public readonly PostLoadPlan Plan;
+            public byte[] WboxBytes;
 
-            public GeneratedPayload(WorldBlueprint blueprint, byte[] wboxBytes)
+            public GeneratedPayload(PostLoadPlan plan, byte[] wboxBytes)
             {
-                Blueprint = blueprint;
+                Plan = plan;
                 WboxBytes = wboxBytes;
             }
         }

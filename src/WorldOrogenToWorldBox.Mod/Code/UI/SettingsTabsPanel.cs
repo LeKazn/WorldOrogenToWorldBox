@@ -17,7 +17,8 @@ namespace WorldOrogenToWorldBox.Mod.UI
     {
         private static readonly (int W, int H)[] PresetCandidates =
         {
-            (4, 2), (6, 3), (8, 4), (10, 5), (12, 6), (16, 8), (20, 10)
+            (4, 2), (6, 3), (8, 4), (12, 6), (16, 8), (20, 10),
+            (24, 12), (30, 15), (36, 18), (44, 22), (52, 26), (60, 30), (64, 32)
         };
 
         private readonly Action _onSettingsChanged;
@@ -32,7 +33,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
         private Text _heightValText;
         private Text _largeWarnText;
         private Text _presetsHeader;
-        private RectTransform _presetsRow;
+        private GameObject _presetsContainer;
         private Text _bankValText;
         private SliderBar _u0Slider, _u1Slider, _v0Slider, _v1Slider;
         private Text _u0Val, _u1Val, _v0Val, _v1Val;
@@ -123,14 +124,14 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             _sourceInfoText = UiFactory.CreateLabel(page.transform, "SourceInfo", UiFactory.SafeLoc("wo_no_source", "No export loaded."), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 16f);
 
-            UiFactory.CreateStepperRow(
+            UiFactory.CreateChunkStepperRow(
                 page.transform, "WidthChunks",
                 UiFactory.SafeLoc("wo_width_chunks", "Width (chunks)"),
                 () => FormatChunkVal(_settings.WidthChunks),
                 delta => AdjustChunks(delta, 0),
                 out _widthValText);
 
-            UiFactory.CreateStepperRow(
+            UiFactory.CreateChunkStepperRow(
                 page.transform, "HeightChunks",
                 UiFactory.SafeLoc("wo_height_chunks", "Height (chunks)"),
                 () => FormatChunkVal(_settings.HeightChunks),
@@ -145,9 +146,9 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 out _);
 
             _presetsHeader = UiFactory.CreateLabel(page.transform, "PresetsLbl", UiFactory.SafeLoc("wo_presets", "Presets"), 7, TextAnchor.MiddleLeft, UiFactory.TextMuted, 14f);
-            _presetsRow = UiFactory.CreateRow(page.transform, "PresetsRow", 18f, 2f);
+            _presetsContainer = UiFactory.CreatePanel(page.transform, "PresetsGrid", Color.clear, true, 2f, 0);
             _presetsHeader.gameObject.SetActive(false);
-            _presetsRow.gameObject.SetActive(false);
+            _presetsContainer.SetActive(false);
 
             UiFactory.CreateSliderRow(
                 page.transform, "LonWrap",
@@ -182,7 +183,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
             _v0Slider = UiFactory.CreateSliderRow(page.transform, "CropV0", UiFactory.SafeLoc("wo_crop_v0", "Crop top (V0)"), (float)_settings.CropMinV, 0f, 0.9f, false, v => $"{v * 100f:0}%", v => UpdateCrop(v0: v), out _v0Val);
             _v1Slider = UiFactory.CreateSliderRow(page.transform, "CropV1", UiFactory.SafeLoc("wo_crop_v1", "Crop bottom (V1)"), (float)_settings.CropMaxV, 0.1f, 1f, false, v => $"{v * 100f:0}%", v => UpdateCrop(v1: v), out _v1Val);
 
-            _largeWarnText = UiFactory.CreateLabel(page.transform, "LargeWarn", string.Empty, 7, TextAnchor.MiddleLeft, UiFactory.TextWarning, 16f);
+            _largeWarnText = UiFactory.CreateLabel(page.transform, "LargeWarn", string.Empty, 7, TextAnchor.MiddleLeft, UiFactory.TextWarning, 28f);
             _largeWarnText.gameObject.SetActive(false);
 
             return page;
@@ -204,6 +205,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             UiFactory.CreateSliderRow(page.transform, "HillsKm", UiFactory.SafeLoc("wo_hills_km", "Hills (km)"), (float)_settings.HillsMaxKm, 1.5f, 4.0f, false, v => $"{v:0.0}", v => { _settings.HillsMaxKm = v; NotifyChanged(); }, out _);
             UiFactory.CreateSliderRow(page.transform, "MountainsKm", UiFactory.SafeLoc("wo_mountains_km", "Mountains (km)"), (float)_settings.MountainsMaxKm, 2.5f, 5.5f, false, v => $"{v:0.0}", v => { _settings.MountainsMaxKm = v; NotifyChanged(); }, out _);
+            UiFactory.CreateSliderRow(page.transform, "SnowLineKm", UiFactory.SafeLoc("wo_snow_line_km", "Snow line (km)"), (float)_settings.SnowLineKm, 2.0f, 6.0f, false, v => $"{v:0.0}", v => { _settings.SnowLineKm = v; NotifyChanged(); }, out _);
             UiFactory.CreateToggleRow(page.transform, "EnableSummit", UiFactory.SafeLoc("wo_summit_enable", "Enable summit peaks"), _settings.EnableSummit, v => { _settings.EnableSummit = v; NotifyChanged(); }, out _);
 
             UiFactory.CreateSliderRow(page.transform, "RiverDetail", UiFactory.SafeLoc("wo_river_detail", "River detail"), _settings.RiverDetail, 0f, 1f, false, v => $"{v * 100f:0}%", v => { _settings.RiverDetail = v; NotifyChanged(); }, out _);
@@ -340,40 +342,93 @@ namespace WorldOrogenToWorldBox.Mod.UI
             _widthValText.text = FormatChunkVal(_settings.WidthChunks);
             _heightValText.text = FormatChunkVal(_settings.HeightChunks);
 
-            int totalChunks = _settings.WidthChunks * _settings.HeightChunks;
-            bool isLarge = totalChunks > EquirectangularValidator.SoftChunkWarningThreshold;
-            _largeWarnText.gameObject.SetActive(isLarge);
-            if (isLarge)
+            long totalChunks = (long)_settings.WidthChunks * _settings.HeightChunks;
+            double estGb = EquirectangularValidator.EstimatePeakMemoryGb(_settings.WidthChunks, _settings.HeightChunks);
+            bool showWarn = totalChunks > EquirectangularValidator.SoftChunkWarningThreshold;
+            _largeWarnText.gameObject.SetActive(showWarn);
+            if (showWarn)
             {
-                string warnFmt = UiFactory.SafeLoc("wo_large_map_warn", "Large map ({0} chunks) may use extra RAM/CPU.");
-                _largeWarnText.text = string.Format(CultureInfo.InvariantCulture, warnFmt, totalChunks);
+                if (totalChunks > EquirectangularValidator.MaxViable20GbChunks)
+                {
+                    _largeWarnText.color = UiFactory.TextError;
+                    string warnFmt = UiFactory.SafeLoc("wo_extreme_map_warn", "Extreme ({0} ch, ~{1:0.0} GB): exceeds ~20 GB RAM ceiling!");
+                    _largeWarnText.text = string.Format(CultureInfo.InvariantCulture, warnFmt, totalChunks, estGb);
+                }
+                else if (totalChunks >= EquirectangularValidator.HeavyChunkWarningThreshold)
+                {
+                    _largeWarnText.color = UiFactory.TextWarning;
+                    string warnFmt = UiFactory.SafeLoc("wo_very_large_map_warn", "Very large ({0} ch, ~{1:0.0} GB RAM): needs 16-20 GB PC.");
+                    _largeWarnText.text = string.Format(CultureInfo.InvariantCulture, warnFmt, totalChunks, estGb);
+                }
+                else
+                {
+                    _largeWarnText.color = UiFactory.TextWarning;
+                    string warnFmt = UiFactory.SafeLoc("wo_large_map_warn", "Large map ({0} ch, ~{1:0.0} GB RAM) uses extra RAM/CPU.");
+                    _largeWarnText.text = string.Format(CultureInfo.InvariantCulture, warnFmt, totalChunks, estGb);
+                }
             }
         }
 
         private void RebuildPresets(int maxW, int maxH)
         {
-            for (int i = _presetsRow.childCount - 1; i >= 0; i--)
-                UnityEngine.Object.Destroy(_presetsRow.GetChild(i).gameObject);
+            Transform gridT = _presetsContainer.transform;
+            for (int i = gridT.childCount - 1; i >= 0; i--)
+                UnityEngine.Object.Destroy(gridT.GetChild(i).gameObject);
 
-            int added = 0;
+            var entries = new List<(int W, int H, string Label, bool Primary)>();
             foreach (var p in PresetCandidates)
             {
                 if (p.W > maxW || p.H > maxH) continue;
-                int pw = p.W;
-                int ph = p.H;
-                UiFactory.CreateActionButton(_presetsRow, $"P_{pw}x{ph}", $"{pw}x{ph}", () =>
+                entries.Add((p.W, p.H, $"{p.W}x{p.H}", false));
+            }
+
+            var (recW, recH) = EquirectangularValidator.GetRecommendedMaxChunks(
+                maxW, maxH, GetCurrentAspectRatio(), EquirectangularValidator.MaxViable20GbChunks);
+            if (recW >= 1 && recH >= 1)
+            {
+                bool exists = false;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (entries[i].W == recW && entries[i].H == recH)
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                {
+                    string maxFmt = UiFactory.SafeLoc("wo_preset_max", "Max {0}x{1}");
+                    entries.Add((recW, recH, string.Format(CultureInfo.InvariantCulture, maxFmt, recW, recH), true));
+                }
+            }
+
+            const int perRow = 4;
+            RectTransform currentRow = null;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (i % perRow == 0)
+                {
+                    currentRow = UiFactory.CreateRow(gridT, "PresetRow_" + (i / perRow), 18f, 2f);
+                }
+
+                var e = entries[i];
+                int pw = e.W;
+                int ph = e.H;
+                SimpleButton btn = UiFactory.CreateActionButton(currentRow, $"P_{pw}x{ph}", e.Label, () =>
                 {
                     _settings.WidthChunks = pw;
                     _settings.HeightChunks = ph;
                     RefreshSizeUI();
                     NotifyChanged();
-                }, 34f, 16f);
-                added++;
+                }, 54f, 16f, primary: e.Primary);
+                var le = btn.GetComponent<LayoutElement>();
+                le.minWidth = 42f;
+                le.flexibleWidth = 1f;
             }
 
-            bool hasPresets = added > 0;
+            bool hasPresets = entries.Count > 0;
             if (_presetsHeader != null) _presetsHeader.gameObject.SetActive(hasPresets);
-            if (_presetsRow != null) _presetsRow.gameObject.SetActive(hasPresets);
+            if (_presetsContainer != null) _presetsContainer.SetActive(hasPresets);
             if (_scrollContent != null) LayoutRebuilder.ForceRebuildLayoutImmediate(_scrollContent);
         }
 

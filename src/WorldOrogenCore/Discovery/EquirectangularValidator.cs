@@ -45,7 +45,19 @@ namespace WorldOrogenCore.Discovery
     {
         public const int ChunkSize = 64;
         public const int SoftChunkWarningThreshold = 150;
+        public const int HeavyChunkWarningThreshold = 600;
+        public const int MaxViable20GbChunks = 2048;
         public const double AspectRatioTolerance = 0.15;
+
+        /// <summary>
+        /// Estimates peak system RAM (GB) needed to import and simulate a WorldBox map of the given chunk size.
+        /// Based on baseline Unity/WorldBox overhead (~1.5 GB) plus ~9.5 MB per 64x64 chunk.
+        /// </summary>
+        public static double EstimatePeakMemoryGb(int widthChunks, int heightChunks)
+        {
+            long totalChunks = Math.Max(0L, (long)widthChunks * heightChunks);
+            return 1.5 + totalChunks * 0.0095;
+        }
 
         public static ValidationResult ValidateManifest(DetectedExportManifest manifest)
         {
@@ -152,13 +164,21 @@ namespace WorldOrogenCore.Discovery
                     $"Target WorldBox map size ({targetW}x{targetH} tiles, {widthChunks}x{heightChunks} chunks) must be strictly smaller than the selected World Orogen region ({cropW}x{cropH} px)."));
             }
 
-            int totalChunks = widthChunks * heightChunks;
-            if (totalChunks > SoftChunkWarningThreshold)
+            long totalChunks = (long)widthChunks * heightChunks;
+            double estGb = EstimatePeakMemoryGb(widthChunks, heightChunks);
+            if (totalChunks > MaxViable20GbChunks)
+            {
+                issues.Add(new ValidationIssue(
+                    ValidationSeverity.Warning,
+                    "ExtremeMapWarning",
+                    $"Extreme map ({widthChunks}x{heightChunks} = {totalChunks} chunks, {targetW}x{targetH} tiles, ~{estGb:0.0} GB peak RAM) exceeds the ~20 GB PC viability ceiling."));
+            }
+            else if (totalChunks > SoftChunkWarningThreshold)
             {
                 issues.Add(new ValidationIssue(
                     ValidationSeverity.Warning,
                     "LargeMapWarning",
-                    $"Large map ({widthChunks}x{heightChunks} = {totalChunks} chunks, {targetW}x{targetH} tiles) may use significantly more RAM and CPU during simulation."));
+                    $"Large map ({widthChunks}x{heightChunks} = {totalChunks} chunks, {targetW}x{targetH} tiles, ~{estGb:0.0} GB peak RAM) may use significantly more RAM and CPU during simulation."));
             }
 
             return new ValidationResult(issues);
@@ -177,6 +197,54 @@ namespace WorldOrogenCore.Discovery
             int maxW = cropW > 1 ? (cropW - 1) / ChunkSize : 0;
             int maxH = cropH > 1 ? (cropH - 1) / ChunkSize : 0;
             return (maxW, maxH);
+        }
+
+        /// <summary>
+        /// Computes the largest chunk dimensions inside [1..maxW] x [1..maxH] within maxChunksBudget
+        /// while closely matching targetAspect.
+        /// </summary>
+        public static (int WidthChunks, int HeightChunks) GetRecommendedMaxChunks(
+            int maxW,
+            int maxH,
+            double targetAspect,
+            int maxChunksBudget = MaxViable20GbChunks)
+        {
+            if (maxW < 1 || maxH < 1 || maxChunksBudget < 1)
+                return (0, 0);
+
+            if ((long)maxW * maxH <= maxChunksBudget)
+                return (maxW, maxH);
+
+            double aspect = targetAspect > 0.05 ? Math.Min(16.0, Math.Max(0.0625, targetAspect)) : 2.0;
+            double hFromBudget = Math.Sqrt(maxChunksBudget / aspect);
+            double wFromBudget = hFromBudget * aspect;
+
+            int w;
+            int h;
+            if (wFromBudget > maxW)
+            {
+                w = maxW;
+                h = Math.Min(maxH, Math.Max(1, (int)Math.Floor((double)maxChunksBudget / w)));
+            }
+            else if (hFromBudget > maxH)
+            {
+                h = maxH;
+                w = Math.Min(maxW, Math.Max(1, (int)Math.Floor((double)maxChunksBudget / h)));
+            }
+            else
+            {
+                w = Math.Min(maxW, Math.Max(1, (int)Math.Round(wFromBudget)));
+                h = Math.Min(maxH, Math.Max(1, (int)Math.Round(hFromBudget)));
+            }
+
+            // Ensure rounding never exceeds maxChunksBudget.
+            while ((long)w * h > maxChunksBudget && (w > 1 || h > 1))
+            {
+                if (w >= h && w > 1) w--;
+                else if (h > 1) h--;
+            }
+
+            return (w, h);
         }
     }
 }

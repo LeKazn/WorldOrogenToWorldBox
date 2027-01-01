@@ -10,7 +10,8 @@ namespace WorldOrogenCore.Processing
     /// </summary>
     public static class FloraFaunaPlanner
     {
-        private const int AbsoluteWildlifeCap = 650;
+        public const int AbsoluteFloraCap = 60000;
+        public const int AbsoluteWildlifeCap = 850;
 
         public static (List<FloraPlacement> Flora, List<WildlifePlacement> Wildlife) Plan(
             TerrainGrid terrain,
@@ -34,53 +35,79 @@ namespace WorldOrogenCore.Processing
             float floraDensity = Math.Max(0f, Math.Min(1f, settings.FloraDensity));
             float wildlifeDensity = Math.Max(0f, Math.Min(1f, settings.WildlifeDensity));
 
+            // Pre-count habitable land tiles so ultra-large maps stay uniformly populated under AbsoluteFloraCap.
             int landTiles = 0;
-            for (int y = 0; y < h; y++)
+            for (int i = 0; i < total; i++)
             {
-                for (int x = 0; x < w; x++)
-                {
-                    int i = y * w + x;
-                    string baseTile = terrain.BaseTiles[i];
-                    if (baseTile != "soil_low" && baseTile != "soil_high" && baseTile != "sand")
-                        continue;
-
+                string baseTile = terrain.BaseTiles[i];
+                if (baseTile == "soil_low" || baseTile == "soil_high" || baseTile == "sand")
                     landTiles++;
-                    if (mineralOccupied[i]) continue;
+            }
 
-                    string biome = biomes.BiomeIds[i];
-                    if (floraDensity <= 0.001f) continue;
+            float landScaleFactor = landTiles > 250000
+                ? Math.Min(1f, (250000f / landTiles) * 1.45f)
+                : 1f;
 
-                    float baseVeg = GetBiomeVegetationBaseline(biome);
-                    if (baseVeg <= 0f) continue;
-
-                    // Modulate by precipitation, aridity, and satellite greenness when available.
-                    float climateMult = 1f;
-                    if (aridity != null)
-                        climateMult = Math.Max(0.2f, Math.Min(1.4f, 0.3f + aridity[i] * 0.65f));
-                    else if (precipMm != null)
-                        climateMult = Math.Max(0.2f, Math.Min(1.4f, 0.25f + precipMm[i] / 140f));
-
-                    if (satelliteRgb != null)
+            if (floraDensity > 0.001f && landTiles > 0)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    for (int x = 0; x < w; x++)
                     {
-                        int o = i * 3;
-                        var (_, greenness, arid, snow) = ColourLayerDecoders.DecodeSatellitePixel(
-                            satelliteRgb[o], satelliteRgb[o + 1], satelliteRgb[o + 2]);
-                        float satMult = snow > 0.5f ? 0.1f : Math.Max(0.15f, Math.Min(1.35f, 0.35f + greenness * 0.9f - arid * 0.4f));
-                        climateMult = 0.5f * climateMult + 0.5f * satMult;
+                        int i = y * w + x;
+                        string baseTile = terrain.BaseTiles[i];
+                        if (baseTile != "soil_low" && baseTile != "soil_high" && baseTile != "sand")
+                            continue;
+
+                        if (mineralOccupied[i]) continue;
+
+                        string biome = biomes.BiomeIds[i];
+                        float baseVeg = GetBiomeVegetationBaseline(biome);
+                        if (baseVeg <= 0f) continue;
+
+                        // Modulate by precipitation, aridity, and satellite greenness when available.
+                        float climateMult = 1f;
+                        if (aridity != null)
+                            climateMult = Math.Max(0.2f, Math.Min(1.4f, 0.3f + aridity[i] * 0.65f));
+                        else if (precipMm != null)
+                            climateMult = Math.Max(0.2f, Math.Min(1.4f, 0.25f + precipMm[i] / 140f));
+
+                        if (satelliteRgb != null)
+                        {
+                            int o = i * 3;
+                            var (_, greenness, arid, snow) = ColourLayerDecoders.DecodeSatellitePixel(
+                                satelliteRgb[o], satelliteRgb[o + 1], satelliteRgb[o + 2]);
+                            float satMult = snow > 0.5f ? 0.1f : Math.Max(0.15f, Math.Min(1.35f, 0.35f + greenness * 0.9f - arid * 0.4f));
+                            climateMult = 0.5f * climateMult + 0.5f * satMult;
+                        }
+
+                        // Keep a slight riparian lushness bonus along riverbanks.
+                        if (terrain.Rivers != null && terrain.Rivers.IsBank[i])
+                            climateMult = Math.Min(1.5f, climateMult + 0.25f);
+
+                        float vegChance = Math.Min(0.65f, baseVeg * climateMult * floraDensity * 0.55f) * landScaleFactor;
+                        float roll = BiomeClassifier.Hash01(x, y, settings.Seed + 31337);
+                        if (roll < vegChance)
+                        {
+                            FloraKind kind = PickFloraKind(biome, x, y, settings.Seed);
+                            byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
+                            flora.Add(new FloraPlacement(x, y, kind, biome, variant));
+                        }
                     }
+                }
 
-                    // Keep a slight riparian lushness bonus along riverbanks.
-                    if (terrain.Rivers != null && terrain.Rivers.IsBank[i])
-                        climateMult = Math.Min(1.5f, climateMult + 0.25f);
-
-                    float vegChance = Math.Min(0.65f, baseVeg * climateMult * floraDensity * 0.55f);
-                    float roll = BiomeClassifier.Hash01(x, y, settings.Seed + 31337);
-                    if (roll < vegChance)
+                // Deterministic uniform thinning if a very lush ultra-large map still exceeds AbsoluteFloraCap.
+                if (flora.Count > AbsoluteFloraCap)
+                {
+                    var thinned = new List<FloraPlacement>(AbsoluteFloraCap);
+                    double step = (double)flora.Count / AbsoluteFloraCap;
+                    for (int k = 0; k < AbsoluteFloraCap; k++)
                     {
-                        FloraKind kind = PickFloraKind(biome, x, y, settings.Seed);
-                        byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
-                        flora.Add(new FloraPlacement(x, y, kind, biome, variant));
+                        int srcIdx = (int)(k * step);
+                        if (srcIdx >= flora.Count) srcIdx = flora.Count - 1;
+                        thinned.Add(flora[srcIdx]);
                     }
+                    flora = thinned;
                 }
             }
 
@@ -123,6 +150,11 @@ namespace WorldOrogenCore.Processing
             "swamp" => 0.55f,
             "flower" => 0.60f,
             "clover" => 0.60f,
+            "enchanted" => 0.65f,
+            "mushroom" => 0.62f,
+            "lemon" => 0.50f,
+            "celestial" => 0.48f,
+            "garlic" => 0.45f,
             "savanna" => 0.28f,
             "rocklands" => 0.16f,
             "permafrost" => 0.12f,
@@ -139,7 +171,9 @@ namespace WorldOrogenCore.Processing
             return biome switch
             {
                 "sand" or "desert" => FloraKind.Cactus,
-                "flower" or "clover" => r < 0.45f ? FloraKind.Flower : FloraKind.Tree,
+                "flower" or "clover" or "enchanted" or "celestial" => r < 0.45f ? FloraKind.Flower : FloraKind.Tree,
+                "mushroom" => r < 0.55f ? FloraKind.Mushroom : r < 0.80f ? FloraKind.Bush : FloraKind.Tree,
+                "lemon" or "garlic" => r < 0.40f ? FloraKind.Bush : FloraKind.Tree,
                 "swamp" => r < 0.35f ? FloraKind.Bush : r < 0.55f ? FloraKind.Mushroom : FloraKind.Tree,
                 "savanna" => r < 0.55f ? FloraKind.Bush : FloraKind.Tree,
                 "rocklands" => r < 0.7f ? FloraKind.Bush : FloraKind.Tree,
@@ -159,6 +193,9 @@ namespace WorldOrogenCore.Processing
                 "swamp" => new[] { "frog", "turtle", "snake" },
                 "birch" or "maple" => new[] { "rabbit", "fox", "wolf", "sheep" },
                 "rocklands" => new[] { "wolf", "sheep", "bear" },
+                "enchanted" or "celestial" => new[] { "sheep", "rabbit", "fox", "cat" },
+                "mushroom" => new[] { "frog", "rabbit", "cat" },
+                "lemon" or "garlic" => new[] { "sheep", "rabbit", "cow", "chicken" },
                 "grass" or "flower" or "clover" => new[] { "sheep", "rabbit", "cow", "chicken" },
                 _ => Array.Empty<string>()
             };

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.IO.Compression;
 using System.Text;
 using WorldOrogenCore.IO;
@@ -11,7 +12,7 @@ namespace WorldOrogenCore.Output
     /// <summary>
     /// Serializes a WorldBlueprint into a 100% vanilla-compatible WorldBox 0.51.2 SavedMap (.wbox, saveVersion 16).
     /// Handles top-down PNG -> bottom-up WorldBox Y-axis inversion for both RLE tile rows and frozen_tiles,
-    /// then compresses the UTF-8 JSON payload using RFC 1950 zlib framing.
+    /// then compresses the UTF-8 JSON payload using streaming RFC 1950 zlib framing.
     /// </summary>
     public static class WboxSerializer
     {
@@ -78,8 +79,9 @@ namespace WorldOrogenCore.Output
             ["world_law_rat_plague"] = false,
         };
 
-        public static string SerializeToJson(WorldBlueprint blueprint)
+        public static void WriteJson(TextWriter writer, WorldBlueprint blueprint)
         {
+            if (writer == null) throw new ArgumentNullException(nameof(writer));
             if (blueprint == null) throw new ArgumentNullException(nameof(blueprint));
 
             int w = blueprint.WidthTiles;
@@ -97,78 +99,108 @@ namespace WorldOrogenCore.Output
                 }
             }
 
-            var sb = new StringBuilder(Math.Max(4096, w * h * 2));
-            sb.Append('{');
-            sb.Append("\"saveVersion\":").Append(SaveVersion).Append(',');
-            sb.Append("\"width\":").Append(blueprint.WidthChunks).Append(',');
-            sb.Append("\"height\":").Append(blueprint.HeightChunks).Append(',');
+            writer.Write('{');
+            writer.Write("\"saveVersion\":");
+            writer.Write(SaveVersion.ToString(CultureInfo.InvariantCulture));
+            writer.Write(",\"width\":");
+            writer.Write(blueprint.WidthChunks.ToString(CultureInfo.InvariantCulture));
+            writer.Write(",\"height\":");
+            writer.Write(blueprint.HeightChunks.ToString(CultureInfo.InvariantCulture));
 
             // mapStats
-            sb.Append("\"mapStats\":{");
-            sb.Append("\"name\":").Append(JsonString(blueprint.WorldName)).Append(',');
-            sb.Append("\"description\":\"Imported from World Orogen equirectangular export\",");
-            sb.Append("\"player_name\":\"God\",");
-            sb.Append("\"player_mood\":\"serene\",");
-            sb.Append("\"world_time\":0.0,");
-            sb.Append("\"world_age_id\":\"age_hope\",");
-            sb.Append("\"current_world_ages_duration\":3120.0,");
-            sb.Append("\"current_age_progress\":0.0,");
-            sb.Append("\"world_ages_slots\":[");
+            writer.Write(",\"mapStats\":{");
+            writer.Write("\"name\":");
+            writer.Write(JsonString(blueprint.WorldName));
+            writer.Write(",\"description\":\"Imported from World Orogen equirectangular export\",");
+            writer.Write("\"player_name\":\"God\",");
+            writer.Write("\"player_mood\":\"serene\",");
+            writer.Write("\"world_time\":0.0,");
+            writer.Write("\"world_age_id\":\"age_hope\",");
+            writer.Write("\"current_world_ages_duration\":3120.0,");
+            writer.Write("\"current_age_progress\":0.0,");
+            writer.Write("\"world_ages_slots\":[");
             for (int i = 0; i < DefaultAgeSlots.Length; i++)
             {
-                if (i > 0) sb.Append(',');
-                sb.Append(JsonString(DefaultAgeSlots[i]));
+                if (i > 0) writer.Write(',');
+                writer.Write(JsonString(DefaultAgeSlots[i]));
             }
-            sb.Append("],\"life_dna\":").Append(Math.Abs(blueprint.Seed == int.MinValue ? 0 : blueprint.Seed).ToString(CultureInfo.InvariantCulture));
-            sb.Append("},");
+            writer.Write("],\"life_dna\":");
+            writer.Write(Math.Abs(blueprint.Seed == int.MinValue ? 0 : blueprint.Seed).ToString(CultureInfo.InvariantCulture));
+            writer.Write("},");
 
             // worldLaws
-            sb.Append("\"worldLaws\":{\"list\":[");
+            writer.Write("\"worldLaws\":{\"list\":[");
             bool firstLaw = true;
             foreach (string age in DefaultAges)
             {
-                if (!firstLaw) sb.Append(',');
+                if (!firstLaw) writer.Write(',');
                 firstLaw = false;
-                sb.Append("{\"name\":").Append(JsonString(age)).Append('}');
+                writer.Write("{\"name\":");
+                writer.Write(JsonString(age));
+                writer.Write('}');
             }
             foreach (var kv in blueprint.WorldLaws)
             {
-                if (!firstLaw) sb.Append(',');
+                if (!firstLaw) writer.Write(',');
                 firstLaw = false;
+                writer.Write("{\"name\":");
+                writer.Write(JsonString(kv.Key));
                 if (kv.Value)
-                    sb.Append("{\"name\":").Append(JsonString(kv.Key)).Append('}');
+                    writer.Write('}');
                 else
-                    sb.Append("{\"name\":").Append(JsonString(kv.Key)).Append(",\"boolVal\":false}");
+                    writer.Write(",\"boolVal\":false}");
             }
-            sb.Append("]},");
+            writer.Write("]},");
 
             // tileMap
-            sb.Append("\"tileMap\":[");
+            writer.Write("\"tileMap\":[");
             for (int i = 0; i < tileMap.Count; i++)
             {
-                if (i > 0) sb.Append(',');
-                sb.Append(JsonString(tileMap[i]));
+                if (i > 0) writer.Write(',');
+                writer.Write(JsonString(tileMap[i]));
             }
-            sb.Append("],");
+            writer.Write("],");
 
-            // tileArray & tileAmounts (row-major RLE flipped vertically: WorldBox row 0 = South Pole / PNG row H-1)
-            var tileArraySb = new StringBuilder(Math.Max(1024, w * h));
-            var tileAmountsSb = new StringBuilder(Math.Max(1024, w * h));
-            tileArraySb.Append('[');
-            tileAmountsSb.Append('[');
-
+            // tileArray (row-major RLE flipped vertically: WorldBox row 0 = South Pole / PNG row H-1)
+            writer.Write("\"tileArray\":[");
             for (int yWb = 0; yWb < h; yWb++)
             {
                 int yPng = h - 1 - yWb;
                 int rowOff = yPng * w;
 
-                if (yWb > 0)
+                if (yWb > 0) writer.Write(',');
+                writer.Write('[');
+
+                int prevIdx = tileToIdx[blueprint.TileIds[rowOff]];
+                bool firstRun = true;
+
+                for (int x = 1; x < w; x++)
                 {
-                    tileArraySb.Append(',');
-                    tileAmountsSb.Append(',');
+                    int curIdx = tileToIdx[blueprint.TileIds[rowOff + x]];
+                    if (curIdx != prevIdx)
+                    {
+                        if (!firstRun) writer.Write(',');
+                        firstRun = false;
+                        writer.Write(prevIdx.ToString(CultureInfo.InvariantCulture));
+                        prevIdx = curIdx;
+                    }
                 }
-                tileArraySb.Append('[');
-                tileAmountsSb.Append('[');
+
+                if (!firstRun) writer.Write(',');
+                writer.Write(prevIdx.ToString(CultureInfo.InvariantCulture));
+                writer.Write(']');
+            }
+            writer.Write("],");
+
+            // tileAmounts (row-major RLE run counts, streamed in a second pass with zero large buffer allocations)
+            writer.Write("\"tileAmounts\":[");
+            for (int yWb = 0; yWb < h; yWb++)
+            {
+                int yPng = h - 1 - yWb;
+                int rowOff = yPng * w;
+
+                if (yWb > 0) writer.Write(',');
+                writer.Write('[');
 
                 int prevIdx = tileToIdx[blueprint.TileIds[rowOff]];
                 int runLen = 1;
@@ -183,31 +215,22 @@ namespace WorldOrogenCore.Output
                     }
                     else
                     {
-                        if (!firstRun) { tileArraySb.Append(','); tileAmountsSb.Append(','); }
+                        if (!firstRun) writer.Write(',');
                         firstRun = false;
-                        tileArraySb.Append(prevIdx);
-                        tileAmountsSb.Append(runLen);
+                        writer.Write(runLen.ToString(CultureInfo.InvariantCulture));
                         prevIdx = curIdx;
                         runLen = 1;
                     }
                 }
 
-                if (!firstRun) { tileArraySb.Append(','); tileAmountsSb.Append(','); }
-                tileArraySb.Append(prevIdx);
-                tileAmountsSb.Append(runLen);
-
-                tileArraySb.Append(']');
-                tileAmountsSb.Append(']');
+                if (!firstRun) writer.Write(',');
+                writer.Write(runLen.ToString(CultureInfo.InvariantCulture));
+                writer.Write(']');
             }
-
-            tileArraySb.Append(']');
-            tileAmountsSb.Append(']');
-
-            sb.Append("\"tileArray\":").Append(tileArraySb).Append(',');
-            sb.Append("\"tileAmounts\":").Append(tileAmountsSb).Append(',');
+            writer.Write("],");
 
             // frozen_tiles (flat Y-up WorldBox coordinates: idx = yWb * W + x)
-            sb.Append("\"frozen_tiles\":[");
+            writer.Write("\"frozen_tiles\":[");
             bool firstFrozen = true;
             for (int yWb = 0; yWb < h; yWb++)
             {
@@ -217,45 +240,61 @@ namespace WorldOrogenCore.Output
                 for (int x = 0; x < w; x++)
                 {
                     if (!blueprint.FrozenMask[pngRowOff + x]) continue;
-                    if (!firstFrozen) sb.Append(',');
+                    if (!firstFrozen) writer.Write(',');
                     firstFrozen = false;
-                    sb.Append(wbRowOff + x);
+                    writer.Write((wbRowOff + x).ToString(CultureInfo.InvariantCulture));
                 }
             }
-            sb.Append("],");
+            writer.Write("],");
 
             // Empty simulation arrays (populated natively by PostLoadPopulator in-game for 0.51.2 compatibility)
-            sb.Append("\"fire\":[],");
-            sb.Append("\"conwayEater\":[],");
-            sb.Append("\"conwayCreator\":[],");
-            sb.Append("\"tiles\":[],");
-            sb.Append("\"cities\":[],");
-            sb.Append("\"actors_data\":[],");
-            sb.Append("\"buildings\":[],");
-            sb.Append("\"kingdoms\":[],");
-            sb.Append("\"clans\":[],");
-            sb.Append("\"alliances\":[],");
-            sb.Append("\"wars\":[],");
-            sb.Append("\"plots\":[],");
-            sb.Append("\"relations\":[],");
-            sb.Append("\"cultures\":[],");
-            sb.Append("\"books\":[],");
-            sb.Append("\"subspecies\":[],");
-            sb.Append("\"languages\":[],");
-            sb.Append("\"religions\":[],");
-            sb.Append("\"families\":[],");
-            sb.Append("\"armies\":[],");
-            sb.Append("\"items\":[]");
-            sb.Append('}');
+            writer.Write("\"fire\":[],");
+            writer.Write("\"conwayEater\":[],");
+            writer.Write("\"conwayCreator\":[],");
+            writer.Write("\"tiles\":[],");
+            writer.Write("\"cities\":[],");
+            writer.Write("\"actors_data\":[],");
+            writer.Write("\"buildings\":[],");
+            writer.Write("\"kingdoms\":[],");
+            writer.Write("\"clans\":[],");
+            writer.Write("\"alliances\":[],");
+            writer.Write("\"wars\":[],");
+            writer.Write("\"plots\":[],");
+            writer.Write("\"relations\":[],");
+            writer.Write("\"cultures\":[],");
+            writer.Write("\"books\":[],");
+            writer.Write("\"subspecies\":[],");
+            writer.Write("\"languages\":[],");
+            writer.Write("\"religions\":[],");
+            writer.Write("\"families\":[],");
+            writer.Write("\"armies\":[],");
+            writer.Write("\"items\":[]");
+            writer.Write('}');
+        }
 
-            return sb.ToString();
+        public static string SerializeToJson(WorldBlueprint blueprint)
+        {
+            if (blueprint == null) throw new ArgumentNullException(nameof(blueprint));
+            using (var sw = new StringWriter(CultureInfo.InvariantCulture))
+            {
+                WriteJson(sw, blueprint);
+                return sw.ToString();
+            }
         }
 
         public static byte[] SerializeToWboxBytes(WorldBlueprint blueprint, CompressionLevel level = CompressionLevel.Fastest)
         {
-            string json = SerializeToJson(blueprint);
-            byte[] utf8 = Encoding.UTF8.GetBytes(json);
-            return ZlibCodec.Compress(utf8, level);
+            if (blueprint == null) throw new ArgumentNullException(nameof(blueprint));
+            using (var ms = new MemoryStream(Math.Max(4096, blueprint.WidthTiles * blueprint.HeightTiles / 4)))
+            {
+                using (var zlib = new ZlibCodec.ZlibCompressStream(ms, level, leaveOpen: true))
+                using (var writer = new StreamWriter(zlib, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), 65536))
+                {
+                    WriteJson(writer, blueprint);
+                    writer.Flush();
+                }
+                return ms.ToArray();
+            }
         }
 
         public static Dictionary<string, bool> BuildWorldLaws(ImportSettings settings)
