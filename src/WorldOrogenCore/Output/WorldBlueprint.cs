@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace WorldOrogenCore.Output
@@ -8,7 +9,8 @@ namespace WorldOrogenCore.Output
         Ore,
         Gold,
         Silver,
-        Gems
+        Mythril,
+        Adamantine
     }
 
     public readonly struct MineralPlacement
@@ -27,6 +29,30 @@ namespace WorldOrogenCore.Output
         public int Y { get; }
         public MineralKind Kind { get; }
         public float Richness { get; }
+    }
+
+    public enum VolcanicFeatureKind
+    {
+        Volcano,
+        Geyser
+    }
+
+    public readonly struct VolcanicFeaturePlacement
+    {
+        public VolcanicFeaturePlacement(int x, int y, VolcanicFeatureKind kind, float intensity01)
+        {
+            X = x;
+            Y = y;
+            Kind = kind;
+            Intensity = intensity01;
+        }
+
+        /// <summary>PNG top-down X coordinate (0..WidthTiles-1).</summary>
+        public int X { get; }
+        /// <summary>PNG top-down Y coordinate (0 = North, HeightTiles-1 = South).</summary>
+        public int Y { get; }
+        public VolcanicFeatureKind Kind { get; }
+        public float Intensity { get; }
     }
 
     public enum FloraKind
@@ -82,6 +108,7 @@ namespace WorldOrogenCore.Output
         public int FrozenTiles { get; set; }
         public int MountainAndSummitTiles { get; set; }
         public int MineralCount { get; set; }
+        public int VolcanicCount { get; set; }
         public int FloraCount { get; set; }
         public int WildlifeCount { get; set; }
         public Dictionary<string, int> BiomeCounts { get; } = new Dictionary<string, int>();
@@ -110,7 +137,8 @@ namespace WorldOrogenCore.Output
             IReadOnlyList<WildlifePlacement> wildlife,
             IReadOnlyDictionary<string, bool> worldLaws,
             int seed,
-            BlueprintStats stats)
+            BlueprintStats stats,
+            IReadOnlyList<VolcanicFeaturePlacement>? volcanicFeatures = null)
         {
             WorldName = worldName;
             WidthChunks = widthChunks;
@@ -126,6 +154,7 @@ namespace WorldOrogenCore.Output
             WorldLaws = worldLaws;
             Seed = seed;
             Stats = stats;
+            VolcanicFeatures = volcanicFeatures ?? Array.Empty<VolcanicFeaturePlacement>();
         }
 
         public string WorldName { get; }
@@ -137,6 +166,7 @@ namespace WorldOrogenCore.Output
         public bool[] FrozenMask { get; }
         public string[] BiomeIds { get; }
         public IReadOnlyList<MineralPlacement> Minerals { get; }
+        public IReadOnlyList<VolcanicFeaturePlacement> VolcanicFeatures { get; }
         public IReadOnlyList<FloraPlacement> Flora { get; }
         public IReadOnlyList<WildlifePlacement> Wildlife { get; }
         public IReadOnlyDictionary<string, bool> WorldLaws { get; }

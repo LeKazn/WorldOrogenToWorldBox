@@ -58,6 +58,7 @@ namespace WorldOrogenCore.Processing
 
         // Deposits, flora, fauna & world laws
         public float MineralDensity { get; set; } = 0.5f;
+        public bool SpawnVolcanicFeatures { get; set; } = true;
         public float FloraDensity { get; set; } = 0.6f;
         public bool SpawnWildlife { get; set; } = true;
         public float WildlifeDensity { get; set; } = 0.4f;

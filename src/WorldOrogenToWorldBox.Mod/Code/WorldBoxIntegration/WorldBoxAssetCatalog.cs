@@ -4,8 +4,8 @@ using WorldOrogenCore.Output;
 namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
 {
     /// <summary>
-    /// Defensively resolves WorldBox 0.51.2 asset IDs for minerals, biome flora, and wildlife
-    /// verified against the local Assembly-CSharp.dll audit report.
+    /// Defensively resolves WorldBox 0.51.2 asset IDs for the 6 spawnable minerals,
+    /// volcanic emitters (volcano/geyser), biome flora, and wildlife verified against Assembly-CSharp.dll.
     /// </summary>
     public static class WorldBoxAssetCatalog
     {
@@ -25,7 +25,8 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 MineralKind.Ore => "mineral_metals",
                 MineralKind.Gold => "mineral_gold",
                 MineralKind.Silver => "mineral_silver",
-                MineralKind.Gems => "mineral_gems",
+                MineralKind.Mythril => "mineral_mythril",
+                MineralKind.Adamantine => "mineral_adamantine",
                 _ => "mineral_stone"
             };
 
@@ -35,14 +36,41 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             return AssetManager.buildings.get("mineral_stone");
         }
 
+        public static BuildingAsset ResolveVolcanicBuilding(VolcanicFeatureKind kind)
+        {
+            if (AssetManager.buildings == null) return null;
+
+            string id = kind switch
+            {
+                VolcanicFeatureKind.Volcano => "volcano",
+                VolcanicFeatureKind.Geyser => "geyser",
+                _ => "geyser"
+            };
+
+            return AssetManager.buildings.get(id);
+        }
+
         public static BuildingAsset ResolveFloraBuilding(WorldTile tile, FloraPlacement placement)
         {
             if (AssetManager.buildings == null || tile == null) return null;
 
-            BiomeAsset biome = null;
-            if (AssetManager.biome_library != null && !string.IsNullOrEmpty(placement.BiomeId))
+            BiomeAsset biome = tile.Type?.biome_asset;
+            if (biome == null && AssetManager.biome_library != null && !string.IsNullOrEmpty(placement.BiomeId))
             {
                 biome = AssetManager.biome_library.get("biome_" + placement.BiomeId);
+            }
+
+            // WorldBox biome_sand has null pot_trees_spawn and selects palm_tree / cacti_tree via getGrowTypeSand.
+            if (placement.Kind == FloraKind.Cactus || (biome != null && biome.id == "biome_sand"))
+            {
+                if (tile.zone != null)
+                {
+                    BuildingAsset sandAsset = TileActionLibrary.getGrowTypeSand(tile);
+                    if (sandAsset != null) return sandAsset;
+                }
+
+                BuildingAsset sandFallback = AssetManager.buildings.get("cacti_tree");
+                if (sandFallback != null) return sandFallback;
             }
 
             List<string> pool = null;
@@ -76,6 +104,20 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                     BuildingAsset found = AssetManager.buildings.get(candidateId);
                     if (found != null) return found;
                 }
+            }
+
+            // Consult WorldBox biome grow selectors if pot lists were empty or unresolved.
+            if (biome != null)
+            {
+                BuildingAsset selected = placement.Kind switch
+                {
+                    FloraKind.Tree => biome.grow_type_selector_trees != null ? biome.grow_type_selector_trees(tile) : null,
+                    FloraKind.Bush => biome.grow_type_selector_bushes != null
+                        ? biome.grow_type_selector_bushes(tile)
+                        : (biome.grow_type_selector_plants != null ? biome.grow_type_selector_plants(tile) : null),
+                    _ => biome.grow_type_selector_plants != null ? biome.grow_type_selector_plants(tile) : null
+                };
+                if (selected != null) return selected;
             }
 
             if (placement.Kind == FloraKind.Tree)

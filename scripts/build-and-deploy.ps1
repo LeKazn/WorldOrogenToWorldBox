@@ -81,10 +81,12 @@ $deployDir = Join-Path $GameDir "Mods\WorldOrogenToWorldBox"
 $deployLib = Join-Path $deployDir "lib"
 $deployLocales = Join-Path $deployDir "Locales"
 $deployImports = Join-Path $deployDir "Imports"
+$deployAssets = Join-Path $deployDir "Assets"
 
 New-Item -ItemType Directory -Force -Path $deployDir | Out-Null
 New-Item -ItemType Directory -Force -Path $deployLocales | Out-Null
 New-Item -ItemType Directory -Force -Path $deployImports | Out-Null
+New-Item -ItemType Directory -Force -Path $deployAssets | Out-Null
 
 # Clean up any stale WorldOrogenCore.dll / lib\ left by previous deployments
 # (WorldOrogenCore is now compiled inline into the single self-contained mod DLL).
@@ -112,6 +114,10 @@ if (Test-Path $modPdb) {
 Copy-Item (Join-Path $repoRoot "src\WorldOrogenToWorldBox.Mod\mod.json") -Destination $deployDir -Force
 Copy-Item (Join-Path $repoRoot "src\WorldOrogenToWorldBox.Mod\icon.png") -Destination $deployDir -Force
 Copy-Item (Join-Path $repoRoot "src\WorldOrogenToWorldBox.Mod\Locales\*.json") -Destination $deployLocales -Force
+$assetsSrc = Join-Path $repoRoot "src\WorldOrogenToWorldBox.Mod\Assets\orogeny_loading.png"
+if (Test-Path $assetsSrc) {
+    Copy-Item $assetsSrc -Destination $deployAssets -Force
+}
 
 # 6. Clear stale NML CompiledMods cache for this mod
 $compiledModsDir = Join-Path $GameDir "worldbox_Data\StreamingAssets\mods\NML\CompiledMods"
@@ -125,4 +131,4 @@ if (Test-Path $compiledModsDir) {
 
 Write-Host ""
 Write-Host "Deployed WorldOrogenToWorldBox successfully to: $deployDir" -ForegroundColor Green
-Write-Host "  Root : WorldOrogenToWorldBox.dll (self-contained), mod.json, icon.png, Locales\, Imports\"
+Write-Host "  Root : WorldOrogenToWorldBox.dll (self-contained), mod.json, icon.png, Assets\, Locales\, Imports\"

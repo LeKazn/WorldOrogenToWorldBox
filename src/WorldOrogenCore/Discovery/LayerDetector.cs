@@ -357,28 +357,43 @@ namespace WorldOrogenCore.Discovery
             if (ContainsToken(lower, "plates") || ContainsToken(lower, "plateid"))
                 return (LayerFamily.Ignored, LayerKind.Plates, null);
 
-            // Geology: age-* resource masks (e.g. age-gems-diamonds-data, age-building-granite-data)
+            // Geology: age-* resource masks (e.g. age-fuel-wood-data, age-stone-obsidian-data, age-gems-diamonds-data)
             var ageMatch = AgeDepositRegex.Match(lower);
             if (ageMatch.Success)
             {
                 string ageId = ageMatch.Groups[1].Value;
                 string resId = ageMatch.Groups[2].Value;
-                // Ignore pure colour overview age maps unless it's a known resource mask; classify resource masks cleanly.
-                if (resId != "potential" && resId != "year" && resId != "jan" && resId != "jul")
-                    return (LayerFamily.GeologyDeposits, LayerKind.DepositMetal, $"age-{ageId}-{resId}");
-                return (LayerFamily.GeologyDeposits, LayerKind.DepositsCombined, null);
+                if (string.Equals(resId, "wood", StringComparison.OrdinalIgnoreCase))
+                    return (LayerFamily.ClimateBiome, LayerKind.WoodDeposit, "wood");
+                if (resId == "potential" || resId == "year" || resId == "jan" || resId == "jul")
+                    return (LayerFamily.Ignored, LayerKind.IgnoredDeposit, null);
+
+                string key = $"age-{ageId}-{resId}";
+                if (Processing.DepositClassifier.MapResourceToMineral(key).HasValue)
+                    return (LayerFamily.GeologyDeposits, LayerKind.DepositMetal, key);
+                return (LayerFamily.Ignored, LayerKind.IgnoredDeposit, null);
             }
 
-            // Geology: deposits-<metal> masks (e.g. deposits-gold-data, deposits-lead-zinc-data)
+            // Geology: deposits-<metal> masks (e.g. deposits-gold-data, deposits-lead-zinc-data, deposits-wood-data)
             var depMatch = DepositMetalRegex.Match(lower);
             if (depMatch.Success)
             {
                 string metal = depMatch.Groups[1].Value;
+                if (string.Equals(metal, "wood", StringComparison.OrdinalIgnoreCase))
+                    return (LayerFamily.ClimateBiome, LayerKind.WoodDeposit, "wood");
                 if (MetalIds.Contains(metal) || ContainsToken(lower, "data"))
-                    return (LayerFamily.GeologyDeposits, LayerKind.DepositMetal, metal);
+                {
+                    if (Processing.DepositClassifier.MapResourceToMineral(metal).HasValue)
+                        return (LayerFamily.GeologyDeposits, LayerKind.DepositMetal, metal);
+                    return (LayerFamily.Ignored, LayerKind.IgnoredDeposit, null);
+                }
             }
 
-            // Standalone named metal mask (e.g. iron.png, gold.png) when clearly inside an export
+            // Standalone wood / timber mask
+            if (ContainsToken(lower, "wood") || ContainsToken(lower, "timber"))
+                return (LayerFamily.ClimateBiome, LayerKind.WoodDeposit, "wood");
+
+            // Standalone combined deposits colour overview fallback
             if (ContainsToken(lower, "deposits"))
                 return (LayerFamily.GeologyDeposits, LayerKind.DepositsCombined, null);
 
@@ -425,9 +440,9 @@ namespace WorldOrogenCore.Discovery
             if (ContainsToken(lower, "growing"))
                 return (LayerFamily.ClimateScalar, LayerKind.GrowingSeason, null);
 
-            // Check bare age-* overview images (e.g. orogen-age-gems.png)
+            // Bare age-* overview images (e.g. orogen-age-gems.png) are not directly mapped.
             if (lower.Contains("age-"))
-                return (LayerFamily.GeologyDeposits, LayerKind.DepositsCombined, null);
+                return (LayerFamily.Ignored, LayerKind.IgnoredDeposit, null);
 
             return (LayerFamily.Ignored, LayerKind.Unknown, null);
         }

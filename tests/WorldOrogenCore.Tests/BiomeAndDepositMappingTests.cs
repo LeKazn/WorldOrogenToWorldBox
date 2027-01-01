@@ -379,7 +379,7 @@ namespace WorldOrogenCore.Tests
 
             var plan = DepositClassifier.Plan(terrain, biomes, null, combined, null, new ImportSettings { MineralDensity = 1.0f, Seed = 1 });
             Assert.NotEmpty(plan.Placements);
-            Assert.Contains(plan.Placements, p => p.Kind == MineralKind.Gold || p.Kind == MineralKind.Gems || p.Kind == MineralKind.Ore);
+            Assert.Contains(plan.Placements, p => p.Kind == MineralKind.Gold || p.Kind == MineralKind.Mythril || p.Kind == MineralKind.Ore);
         }
 
         [Fact]
@@ -394,6 +394,126 @@ namespace WorldOrogenCore.Tests
             var plan = DepositClassifier.Plan(terrain, biomes, null, null, null, new ImportSettings { MineralDensity = 0.8f, Seed = 99 });
             Assert.NotEmpty(plan.Placements);
             Assert.Contains(plan.Placements, p => p.Kind == MineralKind.Stone);
+        }
+
+        [Fact]
+        public void MapResourceToMineral_MapsOnlySixWorldBoxMineralsAndIgnoresOthers()
+        {
+            Assert.Equal(MineralKind.Stone, DepositClassifier.MapResourceToMineral("age-building-granite"));
+            Assert.Equal(MineralKind.Stone, DepositClassifier.MapResourceToMineral("limestone"));
+            Assert.Equal(MineralKind.Ore, DepositClassifier.MapResourceToMineral("iron"));
+            Assert.Equal(MineralKind.Ore, DepositClassifier.MapResourceToMineral("lead-zinc"));
+            Assert.Equal(MineralKind.Gold, DepositClassifier.MapResourceToMineral("deposits-gold"));
+            Assert.Equal(MineralKind.Silver, DepositClassifier.MapResourceToMineral("silver"));
+            Assert.Equal(MineralKind.Silver, DepositClassifier.MapResourceToMineral("age-bronze-leadsilver"));
+            Assert.Equal(MineralKind.Mythril, DepositClassifier.MapResourceToMineral("platinum"));
+            Assert.Equal(MineralKind.Mythril, DepositClassifier.MapResourceToMineral("age-gems-diamonds"));
+            Assert.Equal(MineralKind.Adamantine, DepositClassifier.MapResourceToMineral("age-stone-obsidian"));
+            Assert.Equal(MineralKind.Adamantine, DepositClassifier.MapResourceToMineral("age-building-volcanic"));
+
+            Assert.Null(DepositClassifier.MapResourceToMineral("salt"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("oil-gas"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("coal"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("peat"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("clay"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("bitumen"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("arsenic"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("wood"));
+            Assert.Null(DepositClassifier.MapResourceToMineral("age-fuel-wood"));
+            Assert.True(DepositClassifier.IsVolcanicResource("age-stone-obsidian"));
+            Assert.True(DepositClassifier.IsVolcanicResource("age-building-volcanic"));
+        }
+
+        [Fact]
+        public void VolcanicPlanner_PlacesVolcanoAndGeyserWithSpacingAndRespectsToggle()
+        {
+            const int w = 128, h = 64;
+            int total = w * h;
+            float[] elev = new float[total];
+            byte[] rocks = new byte[total];
+            float[] volcanicMask = new float[total];
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    elev[i] = 0.6f;
+                    rocks[i] = 8; // granite default
+                }
+            }
+
+            // High volcanic andesite peak (Volcano zone)
+            for (int y = 20; y <= 24; y++)
+            {
+                for (int x = 28; x <= 32; x++)
+                {
+                    int i = y * w + x;
+                    elev[i] = 3.8f;
+                    rocks[i] = 7; // andesite
+                    volcanicMask[i] = 0.9f;
+                }
+            }
+
+            // Lower geothermal basalt foothill far enough from volcano (Geyser zone)
+            for (int y = 38; y <= 44; y++)
+            {
+                for (int x = 86; x <= 92; x++)
+                {
+                    int i = y * w + x;
+                    elev[i] = 1.1f;
+                    rocks[i] = 6; // basalt
+                    volcanicMask[i] = 0.5f;
+                }
+            }
+
+            var enabled = new ImportSettings { WidthChunks = 2, HeightChunks = 1, BeachWidthTiles = 0, SpawnVolcanicFeatures = true, Seed = 11 };
+            var terrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, enabled);
+            var biomes = BiomeClassifier.Classify(terrain, null, null, null, null, null, null, null, null, rocks, null, null, enabled);
+
+            var placed = VolcanicPlanner.Plan(terrain, biomes, rocks, volcanicMask, enabled);
+            Assert.Contains(placed, p => p.Kind == VolcanicFeatureKind.Volcano);
+            Assert.Contains(placed, p => p.Kind == VolcanicFeatureKind.Geyser);
+
+            var disabled = new ImportSettings { WidthChunks = 2, HeightChunks = 1, BeachWidthTiles = 0, SpawnVolcanicFeatures = false, Seed = 11 };
+            Assert.Empty(VolcanicPlanner.Plan(terrain, biomes, rocks, volcanicMask, disabled));
+        }
+
+        [Fact]
+        public void FloraFaunaPlanner_UsesWoodCoverForForestTreesAndSuppressesTreesWhenBare()
+        {
+            const int w = 64, h = 32;
+            int total = w * h;
+            float[] elev = new float[total];
+            float[] woodCover = new float[total];
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    elev[i] = 0.5f;
+                    woodCover[i] = x < 32 ? 0.95f : 0.0f;
+                }
+            }
+
+            var settings = new ImportSettings { BeachWidthTiles = 0, FloraDensity = 0.8f, SpawnWildlife = false, Seed = 13 };
+            var terrain = TerrainClassifier.Classify(w, h, elev, null, null, null, null, null, null, settings);
+            var biomes = BiomeClassifier.Classify(terrain, null, null, null, null, null, null, null, null, null, null, null, settings);
+
+            var (flora, _) = FloraFaunaPlanner.Plan(terrain, biomes, null, null, null, System.Array.Empty<MineralPlacement>(), settings, woodCover);
+
+            int treesWest = 0;
+            int treesEast = 0;
+            foreach (var f in flora)
+            {
+                if (f.Kind != FloraKind.Tree) continue;
+                if (f.X < 32) treesWest++;
+                else treesEast++;
+            }
+
+            Assert.True(treesWest > 20, $"Expected dense trees where woodCover=0.95, got {treesWest}.");
+            Assert.Equal(0, treesEast);
         }
     }
 }

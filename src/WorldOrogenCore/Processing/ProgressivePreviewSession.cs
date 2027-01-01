@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -50,9 +49,9 @@ namespace WorldOrogenCore.Processing
     }
 
     /// <summary>
-    /// Stateful progressive preview builder that emits layer-by-layer preview images
-    /// (relief -> rivers -> biomes/climate -> ice/snow -> rocks/minerals) with row-level progress,
-    /// and caches resampled preview grids so slider tweaks re-render near-instantly.
+    /// Fast, lightweight progressive preview builder that loads only the three essential layers:
+    /// altitude/relief, biomes (Köppen or satellite fallback), and temperature.
+    /// Caches resampled preview grids so slider tweaks re-render near-instantly.
     /// </summary>
     public sealed class ProgressivePreviewSession
     {
@@ -86,9 +85,6 @@ namespace WorldOrogenCore.Processing
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             ct.ThrowIfCancellationRequested();
 
-            int w = settings.WidthTiles;
-            int h = settings.HeightTiles;
-            int total = w * h;
             string framingKey = ComputeFramingKey(sourcePath, settings);
             double seaLevelKey = Math.Round(settings.SeaLevelOffsetKm, 4);
 
@@ -170,11 +166,10 @@ namespace WorldOrogenCore.Processing
 
                 TerrainGrid midTerrain = TerrainClassifier.Classify(
                     w, h, null, working.LandHeightKm, working.LandHeightFrac, working.LandMask01,
-                    working.FallbackIsLand, working.FallbackElevKm, working.RiverMetrics, settings, working.Heightmap);
+                    working.FallbackIsLand, working.FallbackElevKm, null, settings, working.Heightmap);
                 byte[] midRgba = RenderTerrainOnlyRgba(midTerrain);
                 onUpdate?.Invoke(new PreviewFrameUpdate(
-                    0.78f, "wo_prev_relief", "Relief...", false, w, h, midRgba,
-                    midTerrain.Rivers?.RiverTileCount ?? 0, midTerrain.Rivers?.LakeTileCount ?? 0));
+                    0.78f, "wo_prev_relief", "Relief...", false, w, h, midRgba, 0, 0));
             }
             else
             {
@@ -184,8 +179,7 @@ namespace WorldOrogenCore.Processing
             ct.ThrowIfCancellationRequested();
             WorldBlueprint finalBp = ClassifyBlueprint(working, settings, out byte[] finalRgba);
             onUpdate?.Invoke(new PreviewFrameUpdate(
-                1.0f, "wo_prev_done", "Ready.", true, w, h, finalRgba,
-                finalBp.Stats.RiverTiles, finalBp.Stats.LakeTiles));
+                1.0f, "wo_prev_done", "Ready.", true, w, h, finalRgba, 0, 0));
             return finalBp;
         }
 
@@ -222,33 +216,18 @@ namespace WorldOrogenCore.Processing
                 var lhmLayer = manifest.PickBest(LayerKind.LandHeightmap, season, disabled);
                 var lmLayer = manifest.PickBest(LayerKind.LandMask, season, disabled);
                 var cmLayer = manifest.PickBest(LayerKind.ColorMap, season, disabled);
-                var riverLayer = manifest.PickBest(LayerKind.Rivers, season, disabled);
                 var koppenLayer = manifest.PickBest(LayerKind.Koppen, season, disabled);
-                var satLayer = manifest.PickBest(LayerKind.Satellite, season, disabled);
+                // Only load satellite fallback when Köppen is unavailable.
+                var satLayer = koppenLayer == null ? manifest.PickBest(LayerKind.Satellite, season, disabled) : null;
                 var tempLayer = PickDataLayer(manifest, LayerKind.Temperature, season, disabled);
-                var precipLayer = PickDataLayer(manifest, LayerKind.Precipitation, season, disabled);
-                var aridityLayer = PickDataLayer(manifest, LayerKind.Aridity, season, disabled);
-                var growingLayer = PickDataLayer(manifest, LayerKind.GrowingSeason, season, disabled);
-                var iceSheetLayer = PickDataLayer(manifest, LayerKind.IceSheet, season, disabled);
-                var snowLayer = PickDataLayer(manifest, LayerKind.SnowCover, season, disabled);
-                var seaIceLayer = PickDataLayer(manifest, LayerKind.SeaIce, season, disabled);
-                var iceColourLayer = manifest.PickBest(LayerKind.IceCombined, season, disabled);
-                var rockLayer = manifest.PickBest(LayerKind.Rocks, season, disabled);
-                var metalLayers = manifest.PickAllDepositMasks(disabled);
-                var depColourLayer = manifest.PickBest(LayerKind.DepositsCombined, season, disabled);
 
                 bool loadLandMaskWithHm = hmLayer != null && lmLayer != null && Math.Abs(settings.SeaLevelOffsetKm) < 0.0005;
-                int totalLayers = CountTotalLayers(
-                    hmLayer, lhmLayer, lmLayer, cmLayer, loadLandMaskWithHm,
-                    riverLayer, koppenLayer, satLayer,
-                    tempLayer, precipLayer, aridityLayer, growingLayer,
-                    iceSheetLayer, snowLayer, seaIceLayer, iceColourLayer,
-                    rockLayer, metalLayers.Count, depColourLayer);
+                int totalLayers = CountTotalLayers(hmLayer, lhmLayer, lmLayer, cmLayer, loadLandMaskWithHm, koppenLayer, satLayer, tempLayer);
                 int doneLayers = 0;
 
                 float LayerProg(float sub) => 0.04f + 0.90f * Math.Min(1f, (doneLayers + sub) / Math.Max(1, totalLayers));
 
-                // ── Stage 1: Relief ──
+                // ── Stage 1: Relief / Altitude ──
                 if (hmLayer != null)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -310,58 +289,24 @@ namespace WorldOrogenCore.Processing
 
                     bundle.FallbackIsLand = new bool[total];
                     bundle.FallbackElevKm = new float[total];
-                    var cmRivers = new RiverCellMetrics[total];
-                    bool foundCmRiver = false;
                     for (int i = 0; i < total; i++)
                     {
-                        var (isLand, elev, isRiver) = ColourLayerDecoders.DecodeColorMapPixel(
+                        var (isLand, elev, _) = ColourLayerDecoders.DecodeColorMapPixel(
                             cmRgb[i * 3], cmRgb[i * 3 + 1], cmRgb[i * 3 + 2]);
                         bundle.FallbackIsLand[i] = isLand;
                         bundle.FallbackElevKm[i] = elev;
-                        if (isRiver)
-                        {
-                            cmRivers[i].MaxAlpha = 0.85f;
-                            cmRivers[i].WaterPixelFraction = 0.4f;
-                            cmRivers[i].PermanentWeight = 1f;
-                            foundCmRiver = true;
-                        }
                     }
-                    if (foundCmRiver) bundle.RiverMetrics = cmRivers;
                 }
 
-                // Emit immediate Stage 1 base relief frame (brown soil, beaches, hills, mountains, oceans).
+                // Emit immediate Stage 1 base relief frame.
                 TerrainGrid terrain = TerrainClassifier.Classify(
                     w, h, null, bundle.LandHeightKm, bundle.LandHeightFrac, bundle.LandMask01,
-                    bundle.FallbackIsLand, bundle.FallbackElevKm, bundle.RiverMetrics, settings, bundle.Heightmap);
+                    bundle.FallbackIsLand, bundle.FallbackElevKm, null, settings, bundle.Heightmap);
                 onUpdate?.Invoke(new PreviewFrameUpdate(
                     LayerProg(0f), "wo_prev_relief", "Relief...", false, w, h,
-                    RenderTerrainOnlyRgba(terrain),
-                    terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
+                    RenderTerrainOnlyRgba(terrain), 0, 0));
 
-                // ── Stage 2: Rivers & Lakes ──
-                if (riverLayer != null)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    using (var s = source.OpenEntry(riverLayer.RelativePath))
-                    {
-                        bundle.RiverMetrics = BandedResampler.ResampleRiverMetrics(
-                            s, w, h, settings, ct,
-                            p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_rivers", "Rivers...", false, w, h, null, 0, 0)));
-                    }
-                    doneLayers++;
-
-                    terrain = TerrainClassifier.Classify(
-                        w, h, null, bundle.LandHeightKm, bundle.LandHeightFrac, bundle.LandMask01,
-                        bundle.FallbackIsLand, bundle.FallbackElevKm, bundle.RiverMetrics, settings, bundle.Heightmap);
-                    onUpdate?.Invoke(new PreviewFrameUpdate(
-                        LayerProg(0f), "wo_prev_rivers", "Rivers...", false, w, h,
-                        RenderTerrainOnlyRgba(terrain),
-                        terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
-                }
-
-                // ── Stage 3: Biomes & Climate ──
-                bool biomeFrameEmitted = false;
-                float[]? koppenLandFrac = null;
+                // ── Stage 2: Biomes (Köppen or Satellite fallback) ──
                 if (koppenLayer != null)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -378,30 +323,20 @@ namespace WorldOrogenCore.Processing
                     }
                     doneLayers++;
                     bundle.Koppen = res.Classes;
-                    koppenLandFrac = new float[total];
-                    for (int i = 0; i < total; i++) koppenLandFrac[i] = 1f - res.SeaFraction[i];
 
                     if (bundle.Heightmap == null && bundle.LandHeightKm == null && bundle.LandMask01 == null && bundle.FallbackIsLand == null)
                     {
                         bundle.FallbackIsLand = new bool[total];
                         for (int i = 0; i < total; i++) bundle.FallbackIsLand[i] = res.SeaFraction[i] < 0.55f;
                         terrain = TerrainClassifier.Classify(
-                            w, h, null, null, null, null, bundle.FallbackIsLand, null, bundle.RiverMetrics, settings);
+                            w, h, null, null, null, null, bundle.FallbackIsLand, null, null, settings);
                     }
 
                     onUpdate?.Invoke(new PreviewFrameUpdate(
                         LayerProg(0f), "wo_prev_biomes", "Biomes...", false, w, h,
-                        RenderPartialBiomesRgba(terrain, bundle, includeIce: false, includeGeology: false, settings),
-                        terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
-                    biomeFrameEmitted = true;
+                        RenderPartialBiomesRgba(terrain, bundle, settings), 0, 0));
                 }
-
-                float[]? zeroKmLandFrac = bundle.LandMask01
-                    ?? (Math.Abs(settings.SeaLevelOffsetKm) < 0.0005 ? bundle.Heightmap?.LandFraction : null)
-                    ?? bundle.LandHeightFrac
-                    ?? koppenLandFrac;
-
-                if (satLayer != null)
+                else if (satLayer != null)
                 {
                     ct.ThrowIfCancellationRequested();
                     using (var s = source.OpenEntry(satLayer.RelativePath))
@@ -422,202 +357,22 @@ namespace WorldOrogenCore.Processing
                             bundle.FallbackIsLand[i] = land;
                         }
                         terrain = TerrainClassifier.Classify(
-                            w, h, null, null, null, null, bundle.FallbackIsLand, null, bundle.RiverMetrics, settings);
+                            w, h, null, null, null, null, bundle.FallbackIsLand, null, null, settings);
                     }
 
-                    if (!biomeFrameEmitted)
-                    {
-                        onUpdate?.Invoke(new PreviewFrameUpdate(
-                            LayerProg(0f), "wo_prev_biomes", "Biomes...", false, w, h,
-                            RenderPartialBiomesRgba(terrain, bundle, includeIce: false, includeGeology: false, settings),
-                            terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
-                        biomeFrameEmitted = true;
-                    }
-                }
-
-                bool anyClimateScalar = false;
-                if (tempLayer != null)
-                {
-                    bundle.TempC = ReadScalarWithProgress(source, tempLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_biomes", "Biomes...", false, w, h, null, 0, 0)), ct);
-                    doneLayers++;
-                    anyClimateScalar = true;
-                }
-                if (precipLayer != null)
-                {
-                    bundle.PrecipMm = ReadScalarWithProgress(source, precipLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_biomes", "Biomes...", false, w, h, null, 0, 0)), ct);
-                    doneLayers++;
-                    anyClimateScalar = true;
-                }
-                if (aridityLayer != null)
-                {
-                    bundle.Aridity = ReadScalarWithProgress(source, aridityLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_biomes", "Biomes...", false, w, h, null, 0, 0)), ct);
-                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.Aridity, zeroKmLandFrac, 5f);
-                    doneLayers++;
-                    anyClimateScalar = true;
-                }
-                if (growingLayer != null)
-                {
-                    bundle.Growing = ReadScalarWithProgress(source, growingLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_biomes", "Biomes...", false, w, h, null, 0, 0)), ct);
-                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.Growing, zeroKmLandFrac, 12f);
-                    doneLayers++;
-                    anyClimateScalar = true;
-                }
-
-                if (anyClimateScalar)
-                {
                     onUpdate?.Invoke(new PreviewFrameUpdate(
                         LayerProg(0f), "wo_prev_biomes", "Biomes...", false, w, h,
-                        RenderPartialBiomesRgba(terrain, bundle, includeIce: false, includeGeology: false, settings),
-                        terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
+                        RenderPartialBiomesRgba(terrain, bundle, settings), 0, 0));
                 }
 
-                // ── Stage 4: Ice & Snow ──
-                bool anyIce = false;
-                if (iceSheetLayer != null)
+                // ── Stage 3: Temperature ──
+                if (tempLayer != null)
                 {
-                    bundle.IceSheet = ReadScalarWithProgress(source, iceSheetLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)), ct);
-                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.IceSheet, zeroKmLandFrac, 1f);
+                    bundle.TempC = ReadScalarWithProgress(
+                        source, tempLayer, w, h, settings,
+                        p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_temp", "Temperature...", false, w, h, null, 0, 0)),
+                        ct);
                     doneLayers++;
-                    anyIce = true;
-                }
-                if (snowLayer != null)
-                {
-                    bundle.SnowCover = ReadScalarWithProgress(source, snowLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)), ct);
-                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.SnowCover, zeroKmLandFrac, 1f);
-                    doneLayers++;
-                    anyIce = true;
-                }
-                if (seaIceLayer != null)
-                {
-                    bundle.SeaIce = ReadScalarWithProgress(source, seaIceLayer, w, h, settings, p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)), ct);
-                    if (zeroKmLandFrac != null) BandedResampler.CorrectSeaMaskedScalar(bundle.SeaIce, zeroKmLandFrac, 1f);
-                    doneLayers++;
-                    anyIce = true;
-                }
-                if (bundle.IceSheet == null && bundle.SnowCover == null && iceColourLayer != null)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    byte[] iceRgb;
-                    using (var s = source.OpenEntry(iceColourLayer.RelativePath))
-                    {
-                        iceRgb = BandedResampler.ResampleRgbMean(
-                            s, w, h, settings, ct,
-                            p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_ice", "Ice & snow...", false, w, h, null, 0, 0)));
-                    }
-                    doneLayers++;
-                    bundle.SnowCover = new float[total];
-                    for (int i = 0; i < total; i++)
-                        bundle.SnowCover[i] = ColourLayerDecoders.DecodeIceColourFraction(iceRgb[i * 3], iceRgb[i * 3 + 1], iceRgb[i * 3 + 2], 255);
-                    if (zeroKmLandFrac != null) BandedResampler.CorrectLandMaskedScalar(bundle.SnowCover, zeroKmLandFrac, 1f);
-                    anyIce = true;
-                }
-
-                if (anyIce)
-                {
-                    onUpdate?.Invoke(new PreviewFrameUpdate(
-                        LayerProg(0f), "wo_prev_ice", "Ice & snow...", false, w, h,
-                        RenderPartialBiomesRgba(terrain, bundle, includeIce: true, includeGeology: false, settings),
-                        terrain.Rivers?.RiverTileCount ?? 0, terrain.Rivers?.LakeTileCount ?? 0));
-                }
-
-                // ── Stage 5: Geology, Rocks, Deposit Masks, Districts ──
-                if (rockLayer != null)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    Func<byte, byte, byte, byte, byte>? rockClass =
-                        rockLayer.Variant == LayerVariant.Colour
-                            ? (Func<byte, byte, byte, byte, byte>)((r, g, b, _) => ColourLayerDecoders.DecodeRockRgb(r, g, b))
-                            : null;
-                    CategoricalResampleResult res;
-                    using (var s = source.OpenEntry(rockLayer.RelativePath))
-                    {
-                        res = BandedResampler.ResampleCategoricalIndex(
-                            s, w, h, OrogenLayerCatalog.RockTypes.Length, rockClass, settings, ct,
-                            p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_minerals", "Minerals...", false, w, h, null, 0, 0)));
-                    }
-                    doneLayers++;
-                    bundle.Rocks = res.Classes;
-
-                    if (bundle.Heightmap == null && bundle.LandHeightKm == null && bundle.LandMask01 == null && bundle.FallbackIsLand == null)
-                    {
-                        bundle.FallbackIsLand = new bool[total];
-                        for (int i = 0; i < total; i++) bundle.FallbackIsLand[i] = res.SeaFraction[i] < 0.55f;
-                    }
-                }
-
-                if (metalLayers.Count > 0)
-                {
-                    foreach (var ml in metalLayers)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        MineralKind? kind = DepositClassifier.MapResourceToMineral(ml.MetalKey ?? ml.FileName);
-                        if (!kind.HasValue)
-                        {
-                            doneLayers++;
-                            continue;
-                        }
-
-                        float[] mask;
-                        using (var s = source.OpenEntry(ml.RelativePath))
-                        {
-                            mask = BandedResampler.ResampleMaxRichness(
-                                s, w, h, settings, ct,
-                                p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_minerals", "Minerals...", false, w, h, null, 0, 0)));
-                        }
-                        doneLayers++;
-
-                        if (!bundle.DepositMasks.TryGetValue(kind.Value, out float[]? existing))
-                        {
-                            bundle.DepositMasks[kind.Value] = mask;
-                        }
-                        else
-                        {
-                            for (int i = 0; i < total; i++)
-                                if (mask[i] > existing[i]) existing[i] = mask[i];
-                        }
-                    }
-                }
-                else if (depColourLayer != null && depColourLayer.Variant == LayerVariant.Colour)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    byte[] depRgb;
-                    using (var s = source.OpenEntry(depColourLayer.RelativePath))
-                    {
-                        depRgb = BandedResampler.ResampleRgbMean(
-                            s, w, h, settings, ct,
-                            p => onUpdate?.Invoke(new PreviewFrameUpdate(LayerProg(p), "wo_prev_minerals", "Minerals...", false, w, h, null, 0, 0)));
-                    }
-                    doneLayers++;
-
-                    for (int i = 0; i < total; i++)
-                    {
-                        var (metalIdx, rich) = ColourLayerDecoders.DecodeDepositRgb(
-                            depRgb[i * 3], depRgb[i * 3 + 1], depRgb[i * 3 + 2], 255);
-                        if (metalIdx == 0 || rich <= 0.1f) continue;
-                        var metal = OrogenLayerCatalog.Metals[metalIdx - 1];
-                        MineralKind? kind = DepositClassifier.MapResourceToMineral(metal.Id);
-                        if (!kind.HasValue) continue;
-                        if (!bundle.DepositMasks.TryGetValue(kind.Value, out float[]? arr))
-                            bundle.DepositMasks[kind.Value] = arr = new float[total];
-                        if (rich > arr[i]) arr[i] = rich;
-                    }
-                }
-
-                var geoLayer = manifest.PickBest(LayerKind.DistrictsGeoJson, season, disabled);
-                var csvLayer = manifest.PickBest(LayerKind.DistrictsCsv, season, disabled);
-                if (geoLayer != null)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    using (var s = source.OpenEntry(geoLayer.RelativePath))
-                    using (var reader = new StreamReader(s))
-                        bundle.Districts = DepositClassifier.ParseDistrictsGeoJson(reader.ReadToEnd());
-                }
-                else if (csvLayer != null)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    using (var s = source.OpenEntry(csvLayer.RelativePath))
-                    using (var reader = new StreamReader(s))
-                        bundle.Districts = DepositClassifier.ParseDistrictsCsv(reader.ReadToEnd());
                 }
 
                 ct.ThrowIfCancellationRequested();
@@ -628,8 +383,7 @@ namespace WorldOrogenCore.Processing
 
                 WorldBlueprint finalBp = ClassifyBlueprint(bundle, settings, out byte[] finalRgba);
                 onUpdate?.Invoke(new PreviewFrameUpdate(
-                    1.0f, "wo_prev_done", "Ready.", true, w, h, finalRgba,
-                    finalBp.Stats.RiverTiles, finalBp.Stats.LakeTiles));
+                    1.0f, "wo_prev_done", "Ready.", true, w, h, finalRgba, 0, 0));
                 return finalBp;
             }
         }
@@ -642,23 +396,29 @@ namespace WorldOrogenCore.Processing
 
             TerrainGrid terrain = TerrainClassifier.Classify(
                 w, h, null, bundle.LandHeightKm, bundle.LandHeightFrac, bundle.LandMask01,
-                bundle.FallbackIsLand, bundle.FallbackElevKm, bundle.RiverMetrics, settings, bundle.Heightmap);
-
-            float[] gemHotspots = DepositClassifier.BuildGemHotspots(total, bundle.DepositMasks);
+                bundle.FallbackIsLand, bundle.FallbackElevKm, null, settings, bundle.Heightmap);
 
             BiomeGrid biomes = BiomeClassifier.Classify(
-                terrain, bundle.Koppen, bundle.TempC, bundle.PrecipMm, bundle.Aridity, bundle.Growing,
-                bundle.IceSheet, bundle.SnowCover, bundle.SeaIce, bundle.Rocks, bundle.SatelliteRgb, gemHotspots, settings);
-
-            DepositPlanningResult deposits = DepositClassifier.Plan(
-                terrain, biomes, bundle.DepositMasks, bundle.Districts, bundle.Rocks, settings);
+                terrain,
+                bundle.Koppen,
+                bundle.TempC,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                bundle.SatelliteRgb,
+                null,
+                settings);
 
             var stats = new BlueprintStats
             {
                 TotalTiles = total,
-                RiverTiles = terrain.Rivers?.RiverTileCount ?? 0,
-                LakeTiles = terrain.Rivers?.LakeTileCount ?? 0,
-                MineralCount = deposits.Placements.Count
+                RiverTiles = 0,
+                LakeTiles = 0,
+                MineralCount = 0
             };
 
             var bp = new WorldBlueprint(
@@ -668,14 +428,14 @@ namespace WorldOrogenCore.Processing
                 biomes.TileIds,
                 biomes.FrozenMask,
                 biomes.BiomeIds,
-                deposits.Placements,
+                Array.Empty<MineralPlacement>(),
                 Array.Empty<FloraPlacement>(),
                 Array.Empty<WildlifePlacement>(),
                 WboxSerializer.BuildWorldLaws(settings),
                 settings.Seed,
                 stats);
 
-            rgbaTopDown = PreviewRenderer.RenderRgba8(bp, showMinerals: true);
+            rgbaTopDown = PreviewRenderer.RenderRgba8(bp, showMinerals: false);
             return bp;
         }
 
@@ -703,8 +463,6 @@ namespace WorldOrogenCore.Processing
         private static byte[] RenderPartialBiomesRgba(
             TerrainGrid terrain,
             ResampledBundle bundle,
-            bool includeIce,
-            bool includeGeology,
             ImportSettings settings)
         {
             int total = terrain.Width * terrain.Height;
@@ -712,13 +470,13 @@ namespace WorldOrogenCore.Processing
                 terrain,
                 bundle.Koppen,
                 bundle.TempC,
-                bundle.PrecipMm,
-                bundle.Aridity,
-                bundle.Growing,
-                includeIce ? bundle.IceSheet : null,
-                includeIce ? bundle.SnowCover : null,
-                includeIce ? bundle.SeaIce : null,
-                includeGeology ? bundle.Rocks : null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
                 bundle.SatelliteRgb,
                 null,
                 settings);
@@ -770,20 +528,9 @@ namespace WorldOrogenCore.Processing
             DetectedLayer? lm,
             DetectedLayer? cm,
             bool loadLandMaskWithHm,
-            DetectedLayer? rivers,
             DetectedLayer? koppen,
             DetectedLayer? sat,
-            DetectedLayer? temp,
-            DetectedLayer? precip,
-            DetectedLayer? aridity,
-            DetectedLayer? growing,
-            DetectedLayer? iceSheet,
-            DetectedLayer? snow,
-            DetectedLayer? seaIce,
-            DetectedLayer? iceColour,
-            DetectedLayer? rocks,
-            int metalCount,
-            DetectedLayer? depColour)
+            DetectedLayer? temp)
         {
             int count = 0;
             if (hm != null)
@@ -795,22 +542,10 @@ namespace WorldOrogenCore.Processing
             else if (lm != null) count++;
             else if (cm != null) count++;
 
-            if (rivers != null) count++;
             if (koppen != null) count++;
-            if (sat != null) count++;
+            else if (sat != null) count++;
+
             if (temp != null) count++;
-            if (precip != null) count++;
-            if (aridity != null) count++;
-            if (growing != null) count++;
-
-            if (iceSheet != null) count++;
-            if (snow != null) count++;
-            if (seaIce != null) count++;
-            if (iceSheet == null && snow == null && iceColour != null) count++;
-
-            if (rocks != null) count++;
-            if (metalCount > 0) count += metalCount;
-            else if (depColour != null && depColour.Variant == LayerVariant.Colour) count++;
 
             return Math.Max(1, count);
         }
@@ -854,19 +589,9 @@ namespace WorldOrogenCore.Processing
             public float[]? LandMask01 { get; set; }
             public bool[]? FallbackIsLand { get; set; }
             public float[]? FallbackElevKm { get; set; }
-            public RiverCellMetrics[]? RiverMetrics { get; set; }
             public byte[]? Koppen { get; set; }
             public byte[]? SatelliteRgb { get; set; }
             public float[]? TempC { get; set; }
-            public float[]? PrecipMm { get; set; }
-            public float[]? Aridity { get; set; }
-            public float[]? Growing { get; set; }
-            public float[]? IceSheet { get; set; }
-            public float[]? SnowCover { get; set; }
-            public float[]? SeaIce { get; set; }
-            public byte[]? Rocks { get; set; }
-            public Dictionary<MineralKind, float[]> DepositMasks { get; private set; } = new Dictionary<MineralKind, float[]>();
-            public List<DistrictPoint>? Districts { get; set; }
 
             public ResampledBundle CloneShallow()
             {
@@ -878,19 +603,9 @@ namespace WorldOrogenCore.Processing
                     LandMask01 = LandMask01,
                     FallbackIsLand = FallbackIsLand,
                     FallbackElevKm = FallbackElevKm,
-                    RiverMetrics = RiverMetrics,
                     Koppen = Koppen,
                     SatelliteRgb = SatelliteRgb,
-                    TempC = TempC,
-                    PrecipMm = PrecipMm,
-                    Aridity = Aridity,
-                    Growing = Growing,
-                    IceSheet = IceSheet,
-                    SnowCover = SnowCover,
-                    SeaIce = SeaIce,
-                    Rocks = Rocks,
-                    DepositMasks = DepositMasks,
-                    Districts = Districts
+                    TempC = TempC
                 };
             }
         }

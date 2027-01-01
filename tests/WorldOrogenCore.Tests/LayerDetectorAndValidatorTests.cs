@@ -190,6 +190,47 @@ namespace WorldOrogenCore.Tests
             Assert.Contains(res.Issues, i => i.Code == "ExtremeMapWarning" && i.Severity == ValidationSeverity.Warning);
         }
 
+        [Fact]
+        public void WoodAndDepositFiltering_DetectsWoodAsRepresentableAndIgnoresNonWorldBoxDeposits()
+        {
+            string dir = CreateTempDir();
+            try
+            {
+                byte[] gray8 = PngEncoder.EncodeGray8(128, 64, new byte[128 * 64]);
+                File.WriteAllBytes(Path.Combine(dir, "orogen-heightmap-data.png"), PngEncoder.EncodeGray16(128, 64, new ushort[128 * 64]));
+                File.WriteAllBytes(Path.Combine(dir, "orogen-age-fuel-wood-data.png"), gray8);
+                File.WriteAllBytes(Path.Combine(dir, "orogen-deposits-platinum-data.png"), gray8);
+                File.WriteAllBytes(Path.Combine(dir, "orogen-age-stone-obsidian-data.png"), gray8);
+                File.WriteAllBytes(Path.Combine(dir, "orogen-deposits-salt-data.png"), gray8);
+                File.WriteAllBytes(Path.Combine(dir, "orogen-deposits-oil-gas-data.png"), gray8);
+                File.WriteAllBytes(Path.Combine(dir, "orogen-age-fuel-coal-data.png"), gray8);
+
+                var manifest = WorldOrogenImporter.Inspect(dir);
+
+                var wood = manifest.PickBest(LayerKind.WoodDeposit, SeasonKind.Year);
+                Assert.NotNull(wood);
+                Assert.True(wood!.IsRepresentable);
+                Assert.Equal(LayerFamily.ClimateBiome, wood.Family);
+
+                var masks = manifest.PickAllDepositMasks();
+                Assert.Equal(2, masks.Count);
+                Assert.Contains(masks, m => m.MetalKey == "platinum");
+                Assert.Contains(masks, m => m.MetalKey == "age-stone-obsidian");
+
+                var ignoredNames = System.Linq.Enumerable.ToList(
+                    System.Linq.Enumerable.Select(
+                        System.Linq.Enumerable.Where(manifest.AllLayers, l => l.Kind == LayerKind.IgnoredDeposit),
+                        l => l.FileName));
+                Assert.Contains("orogen-deposits-salt-data.png", ignoredNames);
+                Assert.Contains("orogen-deposits-oil-gas-data.png", ignoredNames);
+                Assert.Contains("orogen-age-fuel-coal-data.png", ignoredNames);
+            }
+            finally
+            {
+                Directory.Delete(dir, true);
+            }
+        }
+
         private static string CreateTempDir()
         {
             string dir = Path.Combine(Path.GetTempPath(), $"wo_test_{Guid.NewGuid():N}");

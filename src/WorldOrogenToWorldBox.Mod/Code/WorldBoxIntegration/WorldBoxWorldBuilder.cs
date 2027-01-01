@@ -111,6 +111,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                     bp.WidthTiles,
                     bp.HeightTiles,
                     bp.Minerals,
+                    bp.VolcanicFeatures,
                     bp.Flora,
                     bp.Wildlife,
                     bp.Stats);
@@ -204,11 +205,13 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             yield return PostLoadPopulator.PopulateCoroutine(
                 plan.HeightTiles,
                 plan.Minerals,
+                plan.VolcanicFeatures,
                 plan.Flora,
                 plan.Wildlife,
                 () => _cancelRequested,
                 (p, stage) => Report(p, stage, onProgress),
-                msg => ModEntry.LogInfo(msg));
+                msg => ModEntry.LogInfo(msg),
+                warn => ModEntry.LogWarning(warn));
 
             if (_cancelRequested)
             {
@@ -217,7 +220,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             }
 
             var st = plan.Stats;
-            string doneMsg = $"World ready ({plan.WidthChunks}x{plan.HeightChunks} chunks, {st.MineralCount} minerals, {st.FloraCount} flora, {st.WildlifeCount} wildlife).";
+            string doneMsg = $"World ready ({plan.WidthChunks}x{plan.HeightChunks} chunks, {st.MineralCount} minerals, {st.VolcanicCount} volcanic, {st.FloraCount} flora, {st.WildlifeCount} wildlife).";
             ModEntry.LogInfo(doneMsg);
             Finish(true, doneMsg, onProgress, onCompleted);
         }
@@ -283,6 +286,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 EnableSeaIce = src.EnableSeaIce,
                 PolarPermafrostSnowThreshold = src.PolarPermafrostSnowThreshold,
                 MineralDensity = src.MineralDensity,
+                SpawnVolcanicFeatures = src.SpawnVolcanicFeatures,
                 FloraDensity = src.FloraDensity,
                 SpawnWildlife = src.SpawnWildlife,
                 WildlifeDensity = src.WildlifeDensity,
@@ -300,6 +304,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             public readonly int WidthTiles;
             public readonly int HeightTiles;
             public readonly IReadOnlyList<MineralPlacement> Minerals;
+            public readonly IReadOnlyList<VolcanicFeaturePlacement> VolcanicFeatures;
             public readonly IReadOnlyList<FloraPlacement> Flora;
             public readonly IReadOnlyList<WildlifePlacement> Wildlife;
             public readonly BlueprintStats Stats;
@@ -310,6 +315,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 int widthTiles,
                 int heightTiles,
                 IReadOnlyList<MineralPlacement> minerals,
+                IReadOnlyList<VolcanicFeaturePlacement> volcanicFeatures,
                 IReadOnlyList<FloraPlacement> flora,
                 IReadOnlyList<WildlifePlacement> wildlife,
                 BlueprintStats stats)
@@ -319,6 +325,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 WidthTiles = widthTiles;
                 HeightTiles = heightTiles;
                 Minerals = minerals;
+                VolcanicFeatures = volcanicFeatures;
                 Flora = flora;
                 Wildlife = wildlife;
                 Stats = stats;

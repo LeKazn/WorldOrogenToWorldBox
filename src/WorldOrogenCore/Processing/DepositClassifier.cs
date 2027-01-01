@@ -159,34 +159,60 @@ namespace WorldOrogenCore.Processing
             return points;
         }
 
+        public static bool IsVolcanicResource(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return false;
+            string k = key.ToLowerInvariant().Replace('_', '-');
+            return k.Contains("obsidian") || k.Contains("stonevolcanic") ||
+                   k.Contains("volcanic") || k.Contains("ophiolite");
+        }
+
         public static MineralKind? MapResourceToMineral(string key)
         {
             if (string.IsNullOrWhiteSpace(key)) return null;
             string k = key.ToLowerInvariant().Replace('_', '-');
 
-            if (k.Contains("diamond") || k.Contains("ruby") || k.Contains("sapphire") ||
-                k.Contains("emerald") || k.Contains("gem") || k.Contains("opal") ||
-                k.Contains("turquoise") || k.Contains("lapis") || k.Contains("amethyst") ||
-                k.Contains("jade") || k.Contains("garnet") || k.Contains("pegmatite") ||
-                k.Contains("aquamarine") || k.Contains("topaz"))
-                return MineralKind.Gems;
+            // Explicitly exclude non-WorldBox deposits (including wood, which drives flora instead).
+            if (k.Contains("wood") || k.Contains("timber") || k.Contains("salt") ||
+                k.Contains("oil") || k.Contains("gas") || k.Contains("bitumen") ||
+                k.Contains("peat") || k.Contains("coal") || k.Contains("clay") ||
+                k.Contains("arsenic") || k.Contains("flint") || k.Contains("agate"))
+                return null;
 
+            // Adamantine (fictional ultra-hard volcanic / mantle metal) — checked before "stone"/"building".
+            if (k.Contains("adamantine") || k.Contains("obsidian") || k.Contains("volcanic") ||
+                k.Contains("ophiolite"))
+                return MineralKind.Adamantine;
+
+            // Mythril (fictional rare silvery / crystalline metal).
+            if (k.Contains("mythril") || k.Contains("mithril") || k.Contains("platinum") ||
+                k.Contains("chrom") || k.Contains("nickel") || k.Contains("nilaterite") ||
+                k.Contains("layered") || k.Contains("magmatic") || k.Contains("diamond") ||
+                k.Contains("kimberlite"))
+                return MineralKind.Mythril;
+
+            // Gold (real).
             if (k.Contains("gold") || k.Contains("orogenic") || k.Contains("reef") || k.Contains("gossan"))
                 return MineralKind.Gold;
 
-            if (k.Contains("silver") || k.Contains("platinum") || k.Contains("chrom"))
+            // Silver (real) — check lead-silver before lead/ore.
+            if (k.Contains("leadsilver") || k.Contains("lead-silver") ||
+                k.Contains("silver") || k.Contains("sedex") || k.Contains("epithermal"))
                 return MineralKind.Silver;
 
+            // Ore / common metals (real).
             if (k.Contains("iron") || k.Contains("copper") || k.Contains("tin") ||
-                k.Contains("lead") || k.Contains("zinc") || k.Contains("coal") ||
-                k.Contains("nickel") || k.Contains("aluminium") || k.Contains("bauxite") ||
+                k.Contains("lead-zinc") || k.Contains("leadzinc") || k.Contains("lead") ||
+                k.Contains("zinc") || k.Contains("aluminium") || k.Contains("bauxite") ||
                 k.Contains("vms") || k.Contains("skarn") || k.Contains("porphyry") ||
-                k.Contains("iocg") || k.Contains("sedex") || k.Contains("mvt"))
+                k.Contains("iocg") || k.Contains("mvt") || k.Contains("bif") ||
+                k.Contains("supergene"))
                 return MineralKind.Ore;
 
+            // Building stone (real) — clay and volcanic already handled above.
             if (k.Contains("stone") || k.Contains("limestone") || k.Contains("sandstone") ||
                 k.Contains("granite") || k.Contains("marble") || k.Contains("slate") ||
-                k.Contains("basalt") || k.Contains("clay") || k.Contains("building"))
+                k.Contains("building"))
                 return MineralKind.Stone;
 
             return null;
@@ -194,12 +220,12 @@ namespace WorldOrogenCore.Processing
 
         public static float[] BuildGemHotspots(int total, IReadOnlyDictionary<MineralKind, float[]>? masks)
         {
-            var gems = new float[total];
-            if (masks != null && masks.TryGetValue(MineralKind.Gems, out float[]? gemMask))
+            var hotspots = new float[total];
+            if (masks != null && masks.TryGetValue(MineralKind.Mythril, out float[]? mythrilMask))
             {
-                Array.Copy(gemMask, gems, Math.Min(total, gemMask.Length));
+                Array.Copy(mythrilMask, hotspots, Math.Min(total, mythrilMask.Length));
             }
-            return gems;
+            return hotspots;
         }
 
         public static DepositPlanningResult Plan(
@@ -215,14 +241,15 @@ namespace WorldOrogenCore.Processing
             int total = w * h;
             var placements = new List<MineralPlacement>();
 
-            // Build combined richness arrays per mineral kind.
+            // Build combined richness arrays for the 6 spawnable WorldBox minerals.
             var scores = new Dictionary<MineralKind, float[]>
             {
                 [MineralKind.Stone] = new float[total],
                 [MineralKind.Ore] = new float[total],
                 [MineralKind.Gold] = new float[total],
                 [MineralKind.Silver] = new float[total],
-                [MineralKind.Gems] = new float[total],
+                [MineralKind.Mythril] = new float[total],
+                [MineralKind.Adamantine] = new float[total],
             };
 
             bool hasAnyMask = depositMasks != null && depositMasks.Count > 0;
@@ -230,7 +257,7 @@ namespace WorldOrogenCore.Processing
             {
                 foreach (var kv in depositMasks)
                 {
-                    var dst = scores[kv.Key];
+                    if (!scores.TryGetValue(kv.Key, out float[]? dst)) continue;
                     var src = kv.Value;
                     for (int i = 0; i < total; i++)
                         if (src[i] > dst[i]) dst[i] = src[i];
@@ -282,7 +309,7 @@ namespace WorldOrogenCore.Processing
                 }
             }
 
-            // Use rock types to enrich stone/ore/gold when present.
+            // Use rock types to enrich stone/ore/gold/adamantine/mythril when present.
             if (rockIndices != null)
             {
                 for (int i = 0; i < total; i++)
@@ -299,7 +326,31 @@ namespace WorldOrogenCore.Processing
                         if (rock == 12 || rock == 7)
                             scores[MineralKind.Gold][i] = Math.Max(scores[MineralKind.Gold][i], hasAnyMask ? 0.15f : 0.35f);
                     }
+                    // Basalt(6), Andesite(7), Ophiolite(13) -> rare adamantine bias (higher in uplands)
+                    if (rock == 6 || rock == 7 || rock == 13)
+                    {
+                        float adamBias = hasAnyMask ? 0.14f : 0.34f;
+                        float elev = terrain.ElevationKm[i] - (float)settings.SeaLevelOffsetKm;
+                        if (elev >= settings.HillsMaxKm * 0.75) adamBias = Math.Min(1f, adamBias + 0.18f);
+                        scores[MineralKind.Adamantine][i] = Math.Max(scores[MineralKind.Adamantine][i], adamBias);
+                    }
+                    // Gneiss(10), Shield(11), Greenstone(12) -> rare mythril bias
+                    if (rock == 10 || rock == 11 || rock == 12)
+                    {
+                        float mythBias = hasAnyMask ? 0.14f : 0.34f;
+                        scores[MineralKind.Mythril][i] = Math.Max(scores[MineralKind.Mythril][i], mythBias);
+                    }
                 }
+            }
+
+            // Subtle biome affinity boost for fictional WorldBox metals.
+            for (int i = 0; i < total; i++)
+            {
+                string bid = biomes.BiomeIds[i];
+                if (bid == "infernal")
+                    scores[MineralKind.Adamantine][i] = Math.Min(1f, scores[MineralKind.Adamantine][i] + 0.25f);
+                else if (bid == "crystal" || bid == "enchanted" || bid == "celestial")
+                    scores[MineralKind.Mythril][i] = Math.Min(1f, scores[MineralKind.Mythril][i] + 0.25f);
             }
 
             // Relief fallback when no geology layers at all exist.
@@ -323,15 +374,17 @@ namespace WorldOrogenCore.Processing
                             scores[MineralKind.Gold][i] = 0.4f + (n - 0.78f) * 2.5f;
                         if (elev >= settings.HillsMaxKm * 0.9 && n < 0.15f)
                             scores[MineralKind.Silver][i] = 0.4f + (0.15f - n) * 3f;
-                        if (elev >= settings.HillsMaxKm && n > 0.93f)
-                            scores[MineralKind.Gems][i] = 0.75f;
+                        if (elev >= settings.HillsMaxKm && n > 0.92f)
+                            scores[MineralKind.Mythril][i] = 0.75f;
+                        if (elev >= settings.HillsMaxKm * 0.95 && n < 0.08f)
+                            scores[MineralKind.Adamantine][i] = 0.75f;
                     }
                 }
             }
 
             float density = Math.Max(0f, Math.Min(1f, settings.MineralDensity));
             if (density <= 0.001f)
-                return new DepositPlanningResult(placements, scores[MineralKind.Gems]);
+                return new DepositPlanningResult(placements, scores[MineralKind.Mythril]);
 
             // Minimum spacing between mineral nodes scales inversely with density (3..7 tiles) and grows slightly on huge maps.
             int minSpacing = Math.Max(3, (int)Math.Round(7 - density * 4));
@@ -340,15 +393,16 @@ namespace WorldOrogenCore.Processing
             var occupied = new bool[total];
             float threshold = 0.58f - density * 0.30f; // 0.58 sparse .. 0.28 dense
 
-            // Order rare minerals first so gems/gold aren't crowded out by stone.
-            MineralKind[] order = { MineralKind.Gems, MineralKind.Gold, MineralKind.Silver, MineralKind.Ore, MineralKind.Stone };
+            // Order rare minerals first so fictional/precious deposits aren't crowded out by stone.
+            MineralKind[] order = { MineralKind.Adamantine, MineralKind.Mythril, MineralKind.Gold, MineralKind.Silver, MineralKind.Ore, MineralKind.Stone };
 
             foreach (MineralKind kind in order)
             {
                 float[] field = scores[kind];
                 float kindThresh = kind switch
                 {
-                    MineralKind.Gems => Math.Max(0.45f, threshold + 0.18f),
+                    MineralKind.Adamantine => Math.Max(0.45f, threshold + 0.18f),
+                    MineralKind.Mythril => Math.Max(0.45f, threshold + 0.18f),
                     MineralKind.Gold => Math.Max(0.38f, threshold + 0.10f),
                     MineralKind.Silver => Math.Max(0.38f, threshold + 0.10f),
                     MineralKind.Ore => threshold,
@@ -366,7 +420,7 @@ namespace WorldOrogenCore.Processing
 
                         float roll = BiomeClassifier.Hash01(x, y, settings.Seed + ((int)kind + 1) * 7919);
                         float placeChance = 0.08f + density * 0.22f * field[i];
-                        if (kind == MineralKind.Gems) placeChance *= 0.45f;
+                        if (kind == MineralKind.Adamantine || kind == MineralKind.Mythril) placeChance *= 0.42f;
                         else if (kind == MineralKind.Gold || kind == MineralKind.Silver) placeChance *= 0.65f;
 
                         if (roll > placeChance) continue;
@@ -385,7 +439,8 @@ namespace WorldOrogenCore.Processing
                 for (int i = 0; i < placements.Count; i++)
                 {
                     var p = placements[i];
-                    if (p.Kind == MineralKind.Gems || p.Kind == MineralKind.Gold || p.Kind == MineralKind.Silver)
+                    if (p.Kind == MineralKind.Adamantine || p.Kind == MineralKind.Mythril ||
+                        p.Kind == MineralKind.Gold || p.Kind == MineralKind.Silver)
                         rare.Add(p);
                     else
                         common.Add(p);
@@ -416,7 +471,7 @@ namespace WorldOrogenCore.Processing
                 placements = capped;
             }
 
-            return new DepositPlanningResult(placements, scores[MineralKind.Gems]);
+            return new DepositPlanningResult(placements, scores[MineralKind.Mythril]);
         }
 
         private static bool IsValidMineralTile(string baseTile)

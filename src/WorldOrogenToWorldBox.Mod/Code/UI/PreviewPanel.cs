@@ -226,6 +226,19 @@ namespace WorldOrogenToWorldBox.Mod.UI
             }
         }
 
+        public void CancelPending()
+        {
+            _dirty = false;
+            Interlocked.Increment(ref _requestId);
+            CancelActiveOnly();
+            lock (_stateLock)
+            {
+                _pendingFrame = null;
+                _pendingProgress = null;
+                _pendingError = null;
+            }
+        }
+
         private void CancelActiveOnly()
         {
             var cts = Interlocked.Exchange(ref _activeCts, null);
@@ -282,13 +295,14 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 MountainsMaxKm = _settings.MountainsMaxKm,
                 SnowLineKm = _settings.SnowLineKm,
                 EnableSummit = _settings.EnableSummit,
-                RiverDetail = _settings.RiverDetail,
+                RiverDetail = 0f,
                 MaxRiverWidthTiles = _settings.MaxRiverWidthTiles,
                 RiverBankStyle = _settings.RiverBankStyle,
                 EnableThematicBiomes = _settings.EnableThematicBiomes,
                 EnableSeaIce = _settings.EnableSeaIce,
                 PolarPermafrostSnowThreshold = _settings.PolarPermafrostSnowThreshold,
-                MineralDensity = _settings.MineralDensity,
+                MineralDensity = 0f,
+                SpawnVolcanicFeatures = false,
                 FloraDensity = 0f,
                 SpawnWildlife = false,
                 Seed = _settings.Seed
@@ -454,7 +468,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
                 if (f.IsFinal)
                 {
-                    string summary = $"{f.TargetWChunks}x{f.TargetHChunks} ch ({f.TargetWTiles}x{f.TargetHTiles}) | R:{f.Rivers} L:{f.Lakes}";
+                    string summary = $"{f.TargetWChunks}x{f.TargetHChunks} ch ({f.TargetWTiles}x{f.TargetHTiles})";
                     SetProgressUi(1f, summary, UiFactory.TextPrimary, isDone: true);
                     return;
                 }

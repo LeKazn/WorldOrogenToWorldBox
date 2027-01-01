@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using NeoModLoader.api;
 using NeoModLoader.General;
 using NeoModLoader.General.UI.Prefabs;
@@ -16,12 +17,33 @@ namespace WorldOrogenToWorldBox.Mod.UI
     /// Wide NeoModLoader window providing source selection (native Windows dialogs, manual path,
     /// Imports/ folder, recent list), live 2D preview, detected layers list, 4 settings tabs,
     /// progress bar, Cancel, and Generate World button.
+    /// Switches to a clean-screen generating overlay with the 10-frame pixel-art orogeny animation,
+    /// localized "Generating World..." / "Generando Mundo..." title, and inline cancel confirmation.
     /// </summary>
     public sealed class ImporterWindow : AbstractWideWindow<ImporterWindow>
     {
         public const string WindowIdConst = "world_orogen_importer";
+        private const string LoadingSheetResourceName = "WorldOrogenToWorldBox.Mod.Assets.orogeny_loading.png";
+        private const int AnimFrameCount = 10;
+        private const float AnimFrameDuration = 0.22f;
 
         private RectTransform _rootRt;
+        private GameObject _toolbarGo;
+        private GameObject _bodyRowGo;
+        private GameObject _bottomBarGo;
+
+        private GameObject _generatingPanelGo;
+        private RawImage _animImage;
+        private Texture2D _loadingSheetTex;
+        private Image _genProgressFill;
+        private Text _genStageText;
+        private Text _genPercentText;
+        private SimpleButton _genCancelBtn;
+        private GameObject _cancelConfirmRowGo;
+        private bool _isGeneratingMode;
+        private float _animTimer;
+        private int _animFrame;
+
         private TextInput _pathInput;
         private PreviewPanel _previewPanel;
         private LayerListPanel _layerListPanel;
@@ -67,6 +89,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             // 1. Source selector toolbar
             RectTransform toolbar = UiFactory.CreateRow(root.transform, "SourceToolbar", 22f, 4f);
+            _toolbarGo = toolbar.gameObject;
             UiFactory.CreateActionButton(toolbar, "PickFolder", UiFactory.SafeLoc("wo_btn_folder", "Folder"), OnPickFolder, 56f, 20f);
             UiFactory.CreateActionButton(toolbar, "PickZip", UiFactory.SafeLoc("wo_btn_zip", "ZIP / PNG"), OnPickFile, 60f, 20f);
             UiFactory.CreateActionButton(toolbar, "QuickImports", UiFactory.SafeLoc("wo_btn_imports", "Imports/"), OnCycleImportsFolder, 56f, 20f);
@@ -83,6 +106,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             // 2. Main two-column body
             RectTransform bodyRow = UiFactory.CreateRow(root.transform, "BodyColumns", 248f, 6f);
+            _bodyRowGo = bodyRow.gameObject;
             var bodyLe = bodyRow.GetComponent<LayoutElement>();
             bodyLe.minHeight = 180f;
             bodyLe.preferredHeight = 250f;
@@ -114,6 +138,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
             // 3. Bottom progress & action bar
             RectTransform bottomRow = UiFactory.CreateRow(root.transform, "BottomBar", 22f, 4f);
+            _bottomBarGo = bottomRow.gameObject;
 
             GameObject barBg = new GameObject("ProgressBarBg", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             barBg.transform.SetParent(bottomRow, false);
@@ -167,16 +192,277 @@ namespace WorldOrogenToWorldBox.Mod.UI
             UiFactory.CreateActionButton(bottomRow, "PreviewBtn", UiFactory.SafeLoc("wo_btn_preview", "Preview"), () => _previewPanel?.ScheduleRefresh(true), 64f, 20f);
             _cancelBtn = UiFactory.CreateActionButton(bottomRow, "CancelBtn", UiFactory.SafeLoc("wo_btn_cancel", "Cancel"), OnCancelClicked, 60f, 20f);
             _generateBtn = UiFactory.CreateActionButton(bottomRow, "GenerateBtn", UiFactory.SafeLoc("wo_btn_generate", "Generate World"), OnGenerateClicked, 92f, 20f, primary: true);
-            SetBusyUi(false);
 
+            // 4. Clean-screen generating overlay (hidden until generation begins)
+            BuildGeneratingPanel(root.transform);
+
+            SetBusyUi(false);
+            SetGeneratingMode(WorldBoxWorldBuilder.Instance != null && WorldBoxWorldBuilder.Instance.IsBusy);
             LayoutRebuilder.ForceRebuildLayoutImmediate(_rootRt);
+        }
+
+        private void BuildGeneratingPanel(Transform root)
+        {
+            _generatingPanelGo = new GameObject("GeneratingOverlay", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(LayoutElement));
+            _generatingPanelGo.transform.SetParent(root, false);
+
+            var genLe = _generatingPanelGo.GetComponent<LayoutElement>();
+            genLe.flexibleWidth = 1f;
+            genLe.flexibleHeight = 1f;
+
+            var vl = _generatingPanelGo.GetComponent<VerticalLayoutGroup>();
+            vl.childAlignment = TextAnchor.MiddleCenter;
+            vl.childControlWidth = true;
+            vl.childControlHeight = true;
+            vl.childForceExpandWidth = false;
+            vl.childForceExpandHeight = false;
+            vl.spacing = 8f;
+            vl.padding = new RectOffset(16, 16, 16, 16);
+
+            // Centered 10-frame pixel-art orogeny animation (104:108 aspect ratio)
+            var animGo = new GameObject("OrogenyAnim", typeof(RectTransform), typeof(RawImage), typeof(LayoutElement));
+            animGo.transform.SetParent(_generatingPanelGo.transform, false);
+            _animImage = animGo.GetComponent<RawImage>();
+            _animImage.raycastTarget = false;
+            _loadingSheetTex = LoadLoadingSpritesheet();
+            if (_loadingSheetTex != null)
+            {
+                _animImage.texture = _loadingSheetTex;
+                _animImage.color = Color.white;
+                _animImage.uvRect = new Rect(0f, 0f, 1f / AnimFrameCount, 1f);
+            }
+            else
+            {
+                _animImage.color = Color.clear;
+            }
+            var animLe = animGo.GetComponent<LayoutElement>();
+            animLe.minWidth = 125f;
+            animLe.preferredWidth = 125f;
+            animLe.minHeight = 130f;
+            animLe.preferredHeight = 130f;
+            animLe.flexibleWidth = 0f;
+            animLe.flexibleHeight = 0f;
+
+            // Main title directly below animation: "Generando Mundo..." / "Generating World..."
+            Text titleLbl = OT.CreateText(_generatingPanelGo.transform, "GenTitle", 11, TextAnchor.MiddleCenter, UiFactory.TextPrimary);
+            titleLbl.text = UiFactory.SafeLoc("wo_gen_title", "Generating World...");
+            titleLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+            titleLbl.verticalOverflow = VerticalWrapMode.Truncate;
+            titleLbl.raycastTarget = false;
+            var titleLe = titleLbl.gameObject.AddComponent<LayoutElement>();
+            titleLe.minWidth = 240f;
+            titleLe.preferredWidth = 280f;
+            titleLe.minHeight = 20f;
+            titleLe.preferredHeight = 22f;
+            titleLe.flexibleWidth = 0f;
+            titleLe.flexibleHeight = 0f;
+
+            // Compact centered progress row with bar + percentage readout
+            var progRowGo = new GameObject("GenProgressRow", typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
+            progRowGo.transform.SetParent(_generatingPanelGo.transform, false);
+            var progRowLe = progRowGo.GetComponent<LayoutElement>();
+            progRowLe.minWidth = 260f;
+            progRowLe.preferredWidth = 280f;
+            progRowLe.minHeight = 18f;
+            progRowLe.preferredHeight = 18f;
+            progRowLe.flexibleWidth = 0f;
+            progRowLe.flexibleHeight = 0f;
+
+            var progHl = progRowGo.GetComponent<HorizontalLayoutGroup>();
+            progHl.spacing = 4f;
+            progHl.childAlignment = TextAnchor.MiddleCenter;
+            progHl.childControlWidth = true;
+            progHl.childControlHeight = true;
+            progHl.childForceExpandWidth = false;
+            progHl.childForceExpandHeight = false;
+
+            var barBgGo = new GameObject("GenBarBg", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+            barBgGo.transform.SetParent(progRowGo.transform, false);
+            var barBgImg = barBgGo.GetComponent<Image>();
+            Sprite bgSprite = SpriteTextureLoader.getSprite("ui/special/darkInputFieldEmpty");
+            if (bgSprite != null)
+            {
+                barBgImg.sprite = bgSprite;
+                barBgImg.type = Image.Type.Sliced;
+                barBgImg.color = Color.white;
+            }
+            else
+            {
+                barBgImg.color = new Color(0.05f, 0.06f, 0.09f, 0.95f);
+            }
+            barBgImg.raycastTarget = false;
+            var barLe = barBgGo.GetComponent<LayoutElement>();
+            barLe.minWidth = 200f;
+            barLe.minHeight = 18f;
+            barLe.preferredHeight = 18f;
+            barLe.flexibleWidth = 1f;
+            barLe.flexibleHeight = 0f;
+
+            var fillGo = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+            fillGo.transform.SetParent(barBgGo.transform, false);
+            _genProgressFill = fillGo.GetComponent<Image>();
+            Sprite fillSprite = SpriteTextureLoader.getSprite("ui/special/windowBar");
+            if (fillSprite != null)
+            {
+                _genProgressFill.sprite = fillSprite;
+                _genProgressFill.type = Image.Type.Sliced;
+            }
+            _genProgressFill.color = UiFactory.AccentBlue;
+            _genProgressFill.raycastTarget = false;
+            _genProgressFill.enabled = false;
+            var fillRt = _genProgressFill.rectTransform;
+            fillRt.anchorMin = Vector2.zero;
+            fillRt.anchorMax = new Vector2(0f, 1f);
+            fillRt.offsetMin = new Vector2(2f, 2f);
+            fillRt.offsetMax = new Vector2(-2f, -2f);
+
+            _genStageText = OT.CreateText(barBgGo.transform, "GenStage", 7, TextAnchor.MiddleCenter, UiFactory.TextPrimary);
+            _genStageText.text = UiFactory.SafeLoc("wo_status_generating", "Building blueprint...");
+            _genStageText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _genStageText.verticalOverflow = VerticalWrapMode.Truncate;
+            _genStageText.raycastTarget = false;
+            var stageRt = _genStageText.rectTransform;
+            stageRt.anchorMin = Vector2.zero;
+            stageRt.anchorMax = Vector2.one;
+            stageRt.offsetMin = new Vector2(4f, 0f);
+            stageRt.offsetMax = new Vector2(-4f, 0f);
+
+            _genPercentText = OT.CreateText(progRowGo.transform, "GenPercent", 7, TextAnchor.MiddleRight, UiFactory.TextPrimary);
+            _genPercentText.text = "0%";
+            _genPercentText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            _genPercentText.verticalOverflow = VerticalWrapMode.Truncate;
+            _genPercentText.raycastTarget = false;
+            var pctLe = _genPercentText.gameObject.AddComponent<LayoutElement>();
+            pctLe.minWidth = 34f;
+            pctLe.preferredWidth = 36f;
+            pctLe.minHeight = 18f;
+            pctLe.preferredHeight = 18f;
+            pctLe.flexibleWidth = 0f;
+            pctLe.flexibleHeight = 0f;
+
+            // Cancel button (reveals inline confirmation row when clicked)
+            _genCancelBtn = UiFactory.CreateActionButton(
+                _generatingPanelGo.transform,
+                "GenCancelBtn",
+                UiFactory.SafeLoc("wo_btn_cancel", "Cancel"),
+                () => SetCancelConfirmVisible(true),
+                82f,
+                20f);
+
+            // Inline cancel confirmation prompt
+            _cancelConfirmRowGo = new GameObject("CancelConfirmRow", typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
+            _cancelConfirmRowGo.transform.SetParent(_generatingPanelGo.transform, false);
+            var confirmLe = _cancelConfirmRowGo.GetComponent<LayoutElement>();
+            confirmLe.minHeight = 22f;
+            confirmLe.preferredHeight = 22f;
+            confirmLe.flexibleWidth = 0f;
+            confirmLe.flexibleHeight = 0f;
+
+            var confirmHl = _cancelConfirmRowGo.GetComponent<HorizontalLayoutGroup>();
+            confirmHl.spacing = 6f;
+            confirmHl.childAlignment = TextAnchor.MiddleCenter;
+            confirmHl.childControlWidth = true;
+            confirmHl.childControlHeight = true;
+            confirmHl.childForceExpandWidth = false;
+            confirmHl.childForceExpandHeight = false;
+
+            Text promptLbl = OT.CreateText(_cancelConfirmRowGo.transform, "ConfirmPrompt", 8, TextAnchor.MiddleCenter, UiFactory.TextWarning);
+            promptLbl.text = UiFactory.SafeLoc("wo_cancel_confirm_msg", "Cancel world generation?");
+            promptLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+            promptLbl.verticalOverflow = VerticalWrapMode.Truncate;
+            promptLbl.raycastTarget = false;
+            var promptLe = promptLbl.gameObject.AddComponent<LayoutElement>();
+            promptLe.minHeight = 20f;
+            promptLe.preferredHeight = 20f;
+            promptLe.flexibleWidth = 0f;
+            promptLe.flexibleHeight = 0f;
+
+            UiFactory.CreateActionButton(
+                _cancelConfirmRowGo.transform,
+                "ConfirmCancelYes",
+                UiFactory.SafeLoc("wo_cancel_confirm_yes", "Yes, cancel"),
+                OnConfirmCancelClicked,
+                78f,
+                20f,
+                primary: true);
+
+            UiFactory.CreateActionButton(
+                _cancelConfirmRowGo.transform,
+                "ConfirmCancelNo",
+                UiFactory.SafeLoc("wo_cancel_confirm_no", "Continue"),
+                () => SetCancelConfirmVisible(false),
+                72f,
+                20f);
+
+            _cancelConfirmRowGo.SetActive(false);
+            _generatingPanelGo.SetActive(false);
+        }
+
+        private Texture2D LoadLoadingSpritesheet()
+        {
+            byte[] pngBytes = null;
+            try
+            {
+                Assembly asm = typeof(ImporterWindow).Assembly;
+                using (Stream resStream = asm.GetManifestResourceStream(LoadingSheetResourceName))
+                {
+                    if (resStream != null)
+                    {
+                        using (var ms = new MemoryStream())
+                        {
+                            resStream.CopyTo(ms);
+                            pngBytes = ms.ToArray();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogWarning("Could not read embedded loading spritesheet: " + ex.Message);
+            }
+
+            if (pngBytes == null && !string.IsNullOrEmpty(ModBootstrap.ModFolderPath))
+            {
+                try
+                {
+                    string diskPath = Path.Combine(ModBootstrap.ModFolderPath, "Assets", "orogeny_loading.png");
+                    if (File.Exists(diskPath))
+                        pngBytes = File.ReadAllBytes(diskPath);
+                }
+                catch (Exception ex)
+                {
+                    ModEntry.LogWarning("Could not read disk loading spritesheet: " + ex.Message);
+                }
+            }
+
+            if (pngBytes == null || pngBytes.Length == 0)
+            {
+                ModEntry.LogWarning("Loading spritesheet orogeny_loading.png not found.");
+                return null;
+            }
+
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            if (!ImageConversion.LoadImage(tex, pngBytes, markNonReadable: false))
+            {
+                UnityEngine.Object.Destroy(tex);
+                ModEntry.LogWarning("Failed to decode orogeny_loading.png spritesheet.");
+                return null;
+            }
+            tex.filterMode = FilterMode.Point;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            return tex;
         }
 
         private void OnEnable()
         {
-            if (Initialized && _rootRt != null)
+            if (Initialized)
             {
-                LayoutRebuilder.ForceRebuildLayoutImmediate(_rootRt);
+                bool busy = WorldBoxWorldBuilder.Instance != null && WorldBoxWorldBuilder.Instance.IsBusy;
+                SetGeneratingMode(busy);
+                if (_rootRt != null)
+                {
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(_rootRt);
+                }
             }
         }
 
@@ -184,7 +470,23 @@ namespace WorldOrogenToWorldBox.Mod.UI
         {
             if (!Initialized) return;
 
-            if (_previewPanel != null)
+            if (_isGeneratingMode)
+            {
+                if (_loadingSheetTex != null && _animImage != null)
+                {
+                    _animTimer += Time.unscaledDeltaTime;
+                    if (_animTimer >= AnimFrameDuration)
+                    {
+                        while (_animTimer >= AnimFrameDuration)
+                        {
+                            _animTimer -= AnimFrameDuration;
+                            _animFrame = (_animFrame + 1) % AnimFrameCount;
+                        }
+                        _animImage.uvRect = new Rect(_animFrame / (float)AnimFrameCount, 0f, 1f / AnimFrameCount, 1f);
+                    }
+                }
+            }
+            else if (_previewPanel != null)
             {
                 _previewPanel.Tick(Time.unscaledDeltaTime);
                 _previewPanel.ApplyPendingTexture();
@@ -204,6 +506,11 @@ namespace WorldOrogenToWorldBox.Mod.UI
         private void OnDestroy()
         {
             _previewPanel?.Dispose();
+            if (_loadingSheetTex != null)
+            {
+                UnityEngine.Object.Destroy(_loadingSheetTex);
+                _loadingSheetTex = null;
+            }
         }
 
         private void OnPickFolder()
@@ -345,6 +652,9 @@ namespace WorldOrogenToWorldBox.Mod.UI
             }
 
             SetBusyUi(true);
+            SetGeneratingMode(true);
+            SetProgress(0f, UiFactory.SafeLoc("wo_status_generating", "Building blueprint..."));
+
             WorldBoxWorldBuilder.Instance.StartGenerate(
                 _currentPath,
                 _settings,
@@ -352,14 +662,55 @@ namespace WorldOrogenToWorldBox.Mod.UI
                 (ok, msg) =>
                 {
                     SetBusyUi(false);
+                    SetGeneratingMode(false);
                     SetProgress(ok ? 1f : _lastProgressShown, msg);
                 });
         }
 
         private void OnCancelClicked()
         {
+            SetGeneratingMode(true);
+            SetCancelConfirmVisible(true);
+        }
+
+        private void OnConfirmCancelClicked()
+        {
+            SetCancelConfirmVisible(false);
             WorldBoxWorldBuilder.Instance?.Cancel();
             SetProgress(_lastProgressShown, UiFactory.SafeLoc("wo_status_cancelled", "Import cancelled."));
+        }
+
+        private void SetGeneratingMode(bool generating)
+        {
+            _isGeneratingMode = generating;
+            if (generating)
+            {
+                _previewPanel?.CancelPending();
+                _animTimer = 0f;
+                _animFrame = 0;
+                if (_animImage != null)
+                {
+                    _animImage.uvRect = new Rect(0f, 0f, 1f / AnimFrameCount, 1f);
+                }
+            }
+
+            SetCancelConfirmVisible(false);
+
+            if (_toolbarGo != null) _toolbarGo.SetActive(!generating);
+            if (_bodyRowGo != null) _bodyRowGo.SetActive(!generating);
+            if (_bottomBarGo != null) _bottomBarGo.SetActive(!generating);
+            if (_generatingPanelGo != null) _generatingPanelGo.SetActive(generating);
+
+            if (_rootRt != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(_rootRt);
+            }
+        }
+
+        private void SetCancelConfirmVisible(bool visible)
+        {
+            if (_genCancelBtn != null) _genCancelBtn.gameObject.SetActive(!visible);
+            if (_cancelConfirmRowGo != null) _cancelConfirmRowGo.SetActive(visible);
         }
 
         private void SetBusyUi(bool busy)
@@ -383,6 +734,21 @@ namespace WorldOrogenToWorldBox.Mod.UI
             if (_statusText != null)
             {
                 _statusText.text = _lastStatusShown;
+            }
+
+            if (_genProgressFill != null)
+            {
+                _genProgressFill.enabled = clamped > 0.001f;
+                RectTransform grt = _genProgressFill.rectTransform;
+                grt.anchorMax = new Vector2(clamped, 1f);
+            }
+            if (_genStageText != null)
+            {
+                _genStageText.text = _lastStatusShown;
+            }
+            if (_genPercentText != null)
+            {
+                _genPercentText.text = $"{Mathf.RoundToInt(clamped * 100f)}%";
             }
         }
 

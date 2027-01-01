@@ -188,6 +188,7 @@ namespace WorldOrogenCli
             Console.WriteLine($"Rivers / Lakes : {st.RiverTiles:N0} / {st.LakeTiles:N0} tiles");
             Console.WriteLine($"Frozen tiles   : {st.FrozenTiles:N0}");
             Console.WriteLine($"Minerals       : {st.MineralCount:N0} ({string.Join(", ", st.MineralCounts.Select(kv => $"{kv.Key}={kv.Value}"))})");
+            Console.WriteLine($"Volcanic       : {st.VolcanicCount:N0}");
             Console.WriteLine($"Flora / Fauna  : {st.FloraCount:N0} / {st.WildlifeCount:N0}");
             Console.WriteLine($"Active layers  : {string.Join(" | ", st.ActiveLayersSummary)}");
             if (st.IgnoredLayersSummary.Count > 0)

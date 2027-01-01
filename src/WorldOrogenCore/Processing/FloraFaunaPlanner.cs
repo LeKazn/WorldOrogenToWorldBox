@@ -20,15 +20,38 @@ namespace WorldOrogenCore.Processing
             float[]? aridity,
             byte[]? satelliteRgb,
             IReadOnlyList<MineralPlacement> minerals,
-            ImportSettings settings)
+            ImportSettings settings,
+            float[]? woodCover = null,
+            IReadOnlyList<VolcanicFeaturePlacement>? volcanicFeatures = null)
         {
             int w = terrain.Width;
             int h = terrain.Height;
             int total = w * h;
 
-            var mineralOccupied = new bool[total];
+            var blocked = new bool[total];
             foreach (var m in minerals)
-                mineralOccupied[m.Y * w + m.X] = true;
+                blocked[m.Y * w + m.X] = true;
+
+            if (volcanicFeatures != null)
+            {
+                const int volcanicClearRadius = 3;
+                for (int v = 0; v < volcanicFeatures.Count; v++)
+                {
+                    var vf = volcanicFeatures[v];
+                    for (int dy = -volcanicClearRadius; dy <= volcanicClearRadius; dy++)
+                    {
+                        int ny = vf.Y + dy;
+                        if (ny < 0 || ny >= h) continue;
+                        for (int dx = -volcanicClearRadius; dx <= volcanicClearRadius; dx++)
+                        {
+                            int nx = vf.X + dx;
+                            if (nx < 0 || nx >= w) continue;
+                            if (dx * dx + dy * dy <= volcanicClearRadius * volcanicClearRadius)
+                                blocked[ny * w + nx] = true;
+                        }
+                    }
+                }
+            }
 
             var flora = new List<FloraPlacement>();
             var wildlife = new List<WildlifePlacement>();
@@ -59,7 +82,7 @@ namespace WorldOrogenCore.Processing
                         if (baseTile != "soil_low" && baseTile != "soil_high" && baseTile != "sand")
                             continue;
 
-                        if (mineralOccupied[i]) continue;
+                        if (blocked[i]) continue;
 
                         string biome = biomes.BiomeIds[i];
                         float baseVeg = GetBiomeVegetationBaseline(biome);
@@ -85,11 +108,35 @@ namespace WorldOrogenCore.Processing
                         if (terrain.Rivers != null && terrain.Rivers.IsBank[i])
                             climateMult = Math.Min(1.5f, climateMult + 0.25f);
 
-                        float vegChance = Math.Min(0.65f, baseVeg * climateMult * floraDensity * 0.55f) * landScaleFactor;
+                        float vegChance;
+                        bool allowTrees = true;
+                        float woodVal = -1f;
+                        if (woodCover != null)
+                        {
+                            woodVal = Math.Max(0f, Math.Min(1f, woodCover[i]));
+                            if (woodVal >= 0.08f)
+                            {
+                                float woodMult = 0.35f + 1.25f * woodVal;
+                                float blendedMult = woodMult * (0.75f + 0.25f * climateMult);
+                                float woodBase = Math.Max(baseVeg, 0.50f);
+                                vegChance = Math.Min(0.68f, woodBase * blendedMult * floraDensity * 0.58f) * landScaleFactor;
+                            }
+                            else
+                            {
+                                // Treeless according to World Orogen wood deposit map: keep only sparse low flora.
+                                allowTrees = false;
+                                vegChance = Math.Min(0.65f, baseVeg * climateMult * floraDensity * 0.55f) * 0.24f * landScaleFactor;
+                            }
+                        }
+                        else
+                        {
+                            vegChance = Math.Min(0.65f, baseVeg * climateMult * floraDensity * 0.55f) * landScaleFactor;
+                        }
+
                         float roll = BiomeClassifier.Hash01(x, y, settings.Seed + 31337);
                         if (roll < vegChance)
                         {
-                            FloraKind kind = PickFloraKind(biome, x, y, settings.Seed);
+                            FloraKind kind = PickFloraKind(biome, x, y, settings.Seed, allowTrees, woodVal);
                             byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
                             flora.Add(new FloraPlacement(x, y, kind, biome, variant));
                         }
@@ -165,9 +212,28 @@ namespace WorldOrogenCore.Processing
             _ => 0f
         };
 
-        private static FloraKind PickFloraKind(string biome, int x, int y, int seed)
+        private static FloraKind PickFloraKind(string biome, int x, int y, int seed, bool allowTrees, float woodVal)
         {
             float r = BiomeClassifier.Hash01(x, y, seed + 8887);
+
+            if (!allowTrees)
+            {
+                return biome switch
+                {
+                    "sand" or "desert" => FloraKind.Cactus,
+                    "flower" or "clover" or "enchanted" or "celestial" => r < 0.72f ? FloraKind.Flower : FloraKind.Bush,
+                    "mushroom" => r < 0.70f ? FloraKind.Mushroom : FloraKind.Bush,
+                    "swamp" => r < 0.55f ? FloraKind.Mushroom : FloraKind.Bush,
+                    _ => r < 0.68f ? FloraKind.Bush : FloraKind.Flower
+                };
+            }
+
+            // Strong World Orogen wood signal favors forest trees over understory.
+            if (woodVal >= 0.25f && biome != "sand" && biome != "desert")
+            {
+                return r < 0.85f ? FloraKind.Tree : FloraKind.Bush;
+            }
+
             return biome switch
             {
                 "sand" or "desert" => FloraKind.Cactus,

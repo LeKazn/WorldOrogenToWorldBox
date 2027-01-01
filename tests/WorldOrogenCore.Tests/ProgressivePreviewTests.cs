@@ -47,9 +47,14 @@ namespace WorldOrogenCore.Tests
             Assert.Equal(64, bp.HeightTiles);
 
             var frames = updates.Where(u => u.RgbaTopDown != null).ToList();
-            Assert.True(frames.Count >= 4, $"Expected at least 4 progressive frames (relief, rivers, biomes, ice, final), got {frames.Count}.");
+            Assert.True(frames.Count >= 3, $"Expected at least 3 progressive frames (relief, biomes, final), got {frames.Count}.");
             Assert.True(frames.Last().IsFinal);
             Assert.Equal(1.0f, frames.Last().Progress01);
+            Assert.Contains(updates, u => u.StageKey == "wo_prev_temp");
+            Assert.DoesNotContain(updates, u => u.StageKey == "wo_prev_rivers" || u.StageKey == "wo_prev_minerals");
+            Assert.Empty(bp.Minerals);
+            Assert.Equal(0, bp.Stats.RiverTiles);
+            Assert.Equal(0, bp.Stats.LakeTiles);
 
             for (int i = 1; i < updates.Count; i++)
             {
@@ -123,8 +128,9 @@ namespace WorldOrogenCore.Tests
                 $"Size: {w} × {h} px\n";
             File.WriteAllText(Path.Combine(dir, "README.txt"), readme);
 
-            // Heightmap: ocean edges, continental interior sloping from +0.2 km to +5.0 km
+            // Heightmap: ocean edges, continental interior sloping from +0.2 km to +3.2 km
             ushort[] hm = new ushort[w * h];
+            ushort[] temp = new ushort[w * h];
             byte[] landMask = new byte[w * h];
             byte[] koppen = new byte[w * h];
             byte[] snow = new byte[w * h];
@@ -133,6 +139,10 @@ namespace WorldOrogenCore.Tests
 
             for (int y = 0; y < h; y++)
             {
+                double tempC = 28.0 - 45.0 * Math.Abs((y / (double)(h - 1)) * 2.0 - 1.0);
+                double tempNorm = Math.Max(0.0, Math.Min(1.0, (tempC - (-60.0)) / 120.0));
+                ushort tempRaw = (ushort)Math.Round(tempNorm * 65535.0);
+
                 for (int x = 0; x < w; x++)
                 {
                     int i = y * w + x;
@@ -140,6 +150,7 @@ namespace WorldOrogenCore.Tests
                     double elevKm = isLand ? 0.2 + ((x - 40) / 176.0) * 3.0 : -3.5;
                     double norm = (elevKm - OrogenLayerCatalog.HeightMinKm) / (OrogenLayerCatalog.HeightMaxKm - OrogenLayerCatalog.HeightMinKm);
                     hm[i] = (ushort)Math.Round(norm * 65535.0);
+                    temp[i] = tempRaw;
                     landMask[i] = isLand ? (byte)255 : (byte)0;
                     koppen[i] = isLand ? (y < 40 ? (byte)29 : (byte)1) : (byte)0;
                     snow[i] = (isLand && y < 32) ? (byte)220 : (byte)0;
@@ -157,6 +168,7 @@ namespace WorldOrogenCore.Tests
             File.WriteAllBytes(Path.Combine(dir, "orogen-landmask-data.png"), PngEncoder.EncodeGray8(w, h, landMask));
             File.WriteAllBytes(Path.Combine(dir, "orogen-rivers.png"), PngEncoder.EncodeRgba8(w, h, rivers));
             File.WriteAllBytes(Path.Combine(dir, "orogen-koppen-index.png"), PngEncoder.EncodeGray8(w, h, koppen));
+            File.WriteAllBytes(Path.Combine(dir, "orogen-temperature-year-data.png"), PngEncoder.EncodeGray16(w, h, temp));
             File.WriteAllBytes(Path.Combine(dir, "orogen-snow-data.png"), PngEncoder.EncodeGray8(w, h, snow));
             File.WriteAllBytes(Path.Combine(dir, "orogen-deposits-gold-data.png"), PngEncoder.EncodeGray8(w, h, gold));
         }

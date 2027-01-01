@@ -34,6 +34,7 @@ namespace WorldOrogenCore.Discovery
         Precipitation,
         Aridity,
         GrowingSeason,
+        WoodDeposit,
 
         // Ice / Snow
         IceCombined,
@@ -67,6 +68,7 @@ namespace WorldOrogenCore.Discovery
         Hillshade,
         Plates,
         ResourceAtlas,
+        IgnoredDeposit,
         Unknown
     }
 
@@ -263,6 +265,7 @@ namespace WorldOrogenCore.Discovery
             LayerKind.SnowCover => UnitFractionScale,
             LayerKind.IceSheet => UnitFractionScale,
             LayerKind.DepositMetal => UnitFractionScale,
+            LayerKind.WoodDeposit => UnitFractionScale,
             _ => null
         };
 

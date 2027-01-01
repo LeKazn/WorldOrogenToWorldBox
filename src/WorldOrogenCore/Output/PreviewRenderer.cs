@@ -109,7 +109,8 @@ namespace WorldOrogenCore.Output
                     var mc = m.Kind switch
                     {
                         MineralKind.Gold => ((byte)255, (byte)215, (byte)0),
-                        MineralKind.Gems => ((byte)0, (byte)245, (byte)255),
+                        MineralKind.Mythril => ((byte)135, (byte)225, (byte)255),
+                        MineralKind.Adamantine => ((byte)235, (byte)65, (byte)95),
                         MineralKind.Silver => ((byte)230, (byte)236, (byte)245),
                         MineralKind.Ore => ((byte)210, (byte)95, (byte)55),
                         _ => ((byte)200, (byte)200, (byte)200)

@@ -242,6 +242,7 @@ namespace WorldOrogenToWorldBox.Mod.UI
         {
             var page = UiFactory.CreatePanel(parent, "Page_Sim", Color.clear, true, 4f, 2);
 
+            UiFactory.CreateToggleRow(page.transform, "VolcanicOn", UiFactory.SafeLoc("wo_spawn_volcanic", "Volcanoes & geysers"), _settings.SpawnVolcanicFeatures, v => { _settings.SpawnVolcanicFeatures = v; }, out _);
             UiFactory.CreateToggleRow(page.transform, "WildlifeOn", UiFactory.SafeLoc("wo_spawn_wildlife", "Spawn wildlife"), _settings.SpawnWildlife, v => { _settings.SpawnWildlife = v; }, out _);
             UiFactory.CreateSliderRow(page.transform, "WildlifeDens", UiFactory.SafeLoc("wo_wildlife_density", "Wildlife density"), _settings.WildlifeDensity, 0f, 1f, false, v => $"{v * 100f:0}%", v => { _settings.WildlifeDensity = v; }, out _);
             UiFactory.CreateToggleRow(page.transform, "PreserveLaws", UiFactory.SafeLoc("wo_preserve_laws", "Preserve WO borders (Laws)"), _settings.PreserveOrogenWorldLaws, v => { _settings.PreserveOrogenWorldLaws = v; }, out _);

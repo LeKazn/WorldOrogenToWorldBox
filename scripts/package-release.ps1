@@ -48,14 +48,20 @@ $srcCode = Join-Path $srcStage "Code"
 $srcCoreOut = Join-Path $srcCode "Core"
 $srcModOut = Join-Path $srcCode "Mod"
 $srcLocales = Join-Path $srcStage "Locales"
+$srcAssets = Join-Path $srcStage "Assets"
 
 New-Item -ItemType Directory -Force -Path $srcCoreOut | Out-Null
 New-Item -ItemType Directory -Force -Path $srcModOut | Out-Null
 New-Item -ItemType Directory -Force -Path $srcLocales | Out-Null
+New-Item -ItemType Directory -Force -Path $srcAssets | Out-Null
 
 Copy-Item $modJsonPath -Destination $srcStage -Force
 Copy-Item (Join-Path $modDir "icon.png") -Destination $srcStage -Force
 Copy-Item (Join-Path $modDir "Locales\*.json") -Destination $srcLocales -Force
+$assetsSrc = Join-Path $modDir "Assets\orogeny_loading.png"
+if (Test-Path $assetsSrc) {
+    Copy-Item $assetsSrc -Destination $srcAssets -Force
+}
 
 # Copy WorldOrogenCore .cs files preserving relative structure (skip bin/obj)
 $coreFiles = Get-ChildItem -Path $coreDir -Recurse -Filter "*.cs" | Where-Object {

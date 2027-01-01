@@ -225,6 +225,21 @@ namespace WorldOrogenCore.Processing
                 float[]? aridity = ReadScalarIfData(source, manifest, LayerKind.Aridity, season, disabled, w, h, settings, stats, "Aridity", progress, 0.57f, ct);
                 float[]? growing = ReadScalarIfData(source, manifest, LayerKind.GrowingSeason, season, disabled, w, h, settings, stats, "GrowingSeason", progress, 0.60f, ct);
 
+                float[]? woodCover = null;
+                var woodLayer = manifest.PickBest(LayerKind.WoodDeposit, season, disabled);
+                if (woodLayer != null)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress?.Report(new ImportProgress(0.62f, $"Reading {woodLayer.FileName}..."));
+                    using (var s = source.OpenEntry(woodLayer.RelativePath))
+                    {
+                        woodCover = woodLayer.Variant == LayerVariant.Colour
+                            ? BandedResampler.ResampleMaxRichness(s, w, h, settings, ct)
+                            : BandedResampler.ResampleContinuousScalar(s, w, h, OrogenLayerCatalog.UnitFractionScale, settings, false, null, ct);
+                    }
+                    stats.ActiveLayersSummary.Add($"Wood cover: {woodLayer.FileName} ({woodLayer.Variant})");
+                }
+
                 // ── 4. Ice & Snow ──
                 float[]? iceSheet = ReadScalarIfData(source, manifest, LayerKind.IceSheet, season, disabled, w, h, settings, stats, "IceSheet", progress, 0.64f, ct);
                 float[]? snowCover = ReadScalarIfData(source, manifest, LayerKind.SnowCover, season, disabled, w, h, settings, stats, "SnowCover", progress, 0.67f, ct);
@@ -256,6 +271,7 @@ namespace WorldOrogenCore.Processing
                 {
                     if (aridity != null) BandedResampler.CorrectLandMaskedScalar(aridity, zeroKmLandFrac, 5f);
                     if (growing != null) BandedResampler.CorrectLandMaskedScalar(growing, zeroKmLandFrac, 12f);
+                    if (woodCover != null) BandedResampler.CorrectLandMaskedScalar(woodCover, zeroKmLandFrac, 1f);
                     if (iceSheet != null) BandedResampler.CorrectLandMaskedScalar(iceSheet, zeroKmLandFrac, 1f);
                     if (snowCover != null) BandedResampler.CorrectLandMaskedScalar(snowCover, zeroKmLandFrac, 1f);
                     if (seaIce != null) BandedResampler.CorrectSeaMaskedScalar(seaIce, zeroKmLandFrac, 1f);
@@ -287,6 +303,7 @@ namespace WorldOrogenCore.Processing
                 }
 
                 var depositMasks = new Dictionary<MineralKind, float[]>();
+                float[]? volcanicMask = null;
                 var metalLayers = manifest.PickAllDepositMasks(disabled);
                 if (metalLayers.Count > 0)
                 {
@@ -294,12 +311,30 @@ namespace WorldOrogenCore.Processing
                     foreach (var ml in metalLayers)
                     {
                         ct.ThrowIfCancellationRequested();
-                        MineralKind? kind = DepositClassifier.MapResourceToMineral(ml.MetalKey ?? ml.FileName);
-                        if (!kind.HasValue) continue;
+                        string resKey = ml.MetalKey ?? ml.FileName;
+                        MineralKind? kind = DepositClassifier.MapResourceToMineral(resKey);
+                        bool isVolcanic = DepositClassifier.IsVolcanicResource(resKey);
+                        if (!kind.HasValue && !isVolcanic) continue;
 
                         float[] mask;
                         using (var s = source.OpenEntry(ml.RelativePath))
                             mask = BandedResampler.ResampleMaxRichness(s, w, h, settings, ct);
+
+                        if (isVolcanic)
+                        {
+                            if (volcanicMask == null)
+                            {
+                                volcanicMask = new float[total];
+                                Array.Copy(mask, volcanicMask, Math.Min(total, mask.Length));
+                            }
+                            else
+                            {
+                                for (int i = 0; i < total; i++)
+                                    if (mask[i] > volcanicMask[i]) volcanicMask[i] = mask[i];
+                            }
+                        }
+
+                        if (!kind.HasValue) continue;
 
                         if (!depositMasks.TryGetValue(kind.Value, out float[]? existing))
                         {
@@ -357,7 +392,7 @@ namespace WorldOrogenCore.Processing
                     stats.ActiveLayersSummary.Add($"Districts: {csvLayer.FileName} ({districts.Count} pts)");
                 }
 
-                // ── 6. Classify Terrain, Biomes, Deposits, Flora & Fauna ──
+                // ── 6. Classify Terrain, Biomes, Deposits, Volcanic Features, Flora & Fauna ──
                 ct.ThrowIfCancellationRequested();
                 progress?.Report(new ImportProgress(0.84f, "Classifying terrain and rivers..."));
                 var terrain = TerrainClassifier.Classify(
@@ -391,13 +426,20 @@ namespace WorldOrogenCore.Processing
                 progress?.Report(new ImportProgress(0.93f, "Planning mineral deposits..."));
                 var deposits = DepositClassifier.Plan(terrain, biomes, depositMasks, districts, rockIndices, settings);
 
+                ct.ThrowIfCancellationRequested();
+                progress?.Report(new ImportProgress(0.95f, "Planning volcanoes and geysers..."));
+                var volcanicFeatures = VolcanicPlanner.Plan(terrain, biomes, rockIndices, volcanicMask, settings);
+
                 depositMasks.Clear();
                 rockIndices = null;
+                volcanicMask = null;
                 districts = null;
 
                 ct.ThrowIfCancellationRequested();
                 progress?.Report(new ImportProgress(0.96f, "Planning flora and wildlife..."));
-                var (flora, wildlife) = FloraFaunaPlanner.Plan(terrain, biomes, precipMm, aridity, satelliteRgb, deposits.Placements, settings);
+                var (flora, wildlife) = FloraFaunaPlanner.Plan(
+                    terrain, biomes, precipMm, aridity, satelliteRgb, deposits.Placements, settings, woodCover, volcanicFeatures);
+                woodCover = null;
 
                 // ── 7. Gather Stats ──
                 for (int i = 0; i < total; i++)
@@ -427,6 +469,7 @@ namespace WorldOrogenCore.Processing
                 stats.MineralCount = deposits.Placements.Count;
                 foreach (var m in deposits.Placements)
                     stats.MineralCounts[m.Kind] = stats.MineralCounts.TryGetValue(m.Kind, out int c) ? c + 1 : 1;
+                stats.VolcanicCount = volcanicFeatures.Count;
                 stats.FloraCount = flora.Count;
                 stats.WildlifeCount = wildlife.Count;
 
@@ -446,7 +489,8 @@ namespace WorldOrogenCore.Processing
                     wildlife,
                     laws,
                     settings.Seed,
-                    stats);
+                    stats,
+                    volcanicFeatures);
             }
         }
 

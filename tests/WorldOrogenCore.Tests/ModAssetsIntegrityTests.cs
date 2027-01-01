@@ -196,5 +196,36 @@ namespace WorldOrogenCore.Tests
             Assert.Contains("childControlHeight = true;", source, StringComparison.Ordinal);
             Assert.DoesNotContain("childControlHeight = false;", source, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public void LoadingSpritesheet_IsValid10FrameRgbaPng()
+        {
+            string path = Path.Combine(FindRepoRoot(), "src", "WorldOrogenToWorldBox.Mod", "Assets", "orogeny_loading.png");
+            Assert.True(File.Exists(path), "Assets/orogeny_loading.png is missing.");
+
+            using var fs = File.OpenRead(path);
+            PngHeader header = StreamingPngDecoder.ReadHeader(fs);
+            Assert.Equal(1040, header.Width);
+            Assert.Equal(108, header.Height);
+            Assert.Equal(8, header.BitDepth);
+            Assert.Equal(6, header.ColorType);
+            Assert.Equal(0, header.Width % 10);
+        }
+
+        [Fact]
+        public void SpawningIntegration_UsesIgnoresAccessChecksAndFlushesBuildings()
+        {
+            string repoRoot = FindRepoRoot();
+            string accessPath = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "Code", "AssemblyAccess.cs");
+            Assert.True(File.Exists(accessPath), "AssemblyAccess.cs is missing.");
+            string accessText = File.ReadAllText(accessPath);
+            Assert.Contains("IgnoresAccessChecksTo(\"Assembly-CSharp\")", accessText, StringComparison.Ordinal);
+
+            string popPath = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "Code", "WorldBoxIntegration", "PostLoadPopulator.cs");
+            string popText = File.ReadAllText(popPath);
+            Assert.Contains("checkContainer()", popText, StringComparison.Ordinal);
+            Assert.Contains("tryGrowVegetation", popText, StringComparison.Ordinal);
+            Assert.DoesNotContain("World.world.buildings.addBuilding(asset, tile)", popText, StringComparison.Ordinal);
+        }
     }
 }
