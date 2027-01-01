@@ -227,5 +227,33 @@ namespace WorldOrogenCore.Tests
             Assert.Contains("tryGrowVegetation", popText, StringComparison.Ordinal);
             Assert.DoesNotContain("World.world.buildings.addBuilding(asset, tile)", popText, StringComparison.Ordinal);
         }
+
+        [Fact]
+        public void SelfUpdaterAndSpawnerOptimizations_FollowContracts()
+        {
+            string repoRoot = FindRepoRoot();
+            string modCodeDir = Path.Combine(repoRoot, "src", "WorldOrogenToWorldBox.Mod", "Code");
+
+            string updaterPath = Path.Combine(modCodeDir, "ModSelfUpdater.cs");
+            Assert.True(File.Exists(updaterPath), "ModSelfUpdater.cs is missing.");
+            string updaterText = File.ReadAllText(updaterPath);
+            Assert.Contains("InformationWindow.ShowWindow", updaterText, StringComparison.Ordinal);
+            Assert.Contains("ModReloadService.ReloadLocales", updaterText, StringComparison.Ordinal);
+            Assert.Contains("updater_config.json", updaterText, StringComparison.Ordinal);
+
+            string modEntryText = File.ReadAllText(Path.Combine(modCodeDir, "ModEntry.cs"));
+            Assert.Contains("wo_update_mod_btn", modEntryText, StringComparison.Ordinal);
+            Assert.Contains("wo_update_dir_btn", modEntryText, StringComparison.Ordinal);
+
+            string popText = File.ReadAllText(Path.Combine(modCodeDir, "WorldBoxIntegration", "PostLoadPopulator.cs"));
+            Assert.Contains("Delegate.CreateDelegate", popText, StringComparison.Ordinal);
+
+            string catalogText = File.ReadAllText(Path.Combine(modCodeDir, "WorldBoxIntegration", "WorldBoxAssetCatalog.cs"));
+            Assert.Contains("\"fruit_bush\"", catalogText, StringComparison.Ordinal);
+            Assert.Contains("isOverlaysBiomeTags", catalogText, StringComparison.Ordinal);
+
+            string windowText = File.ReadAllText(Path.Combine(modCodeDir, "UI", "ImporterWindow.cs"));
+            Assert.Contains("RefreshLoadingSpritesheet()", windowText, StringComparison.Ordinal);
+        }
     }
 }

@@ -73,6 +73,14 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
                 if (sandFallback != null) return sandFallback;
             }
 
+            // Prioritize WorldBox berry bushes (fruit_bush) whenever compatible with the tile biome.
+            if (placement.Kind == FloraKind.Bush)
+            {
+                BuildingAsset berryBush = AssetManager.buildings.get("fruit_bush");
+                if (berryBush != null && berryBush.isOverlaysBiomeTags(tile.Type))
+                    return berryBush;
+            }
+
             List<string> pool = null;
             if (biome != null)
             {

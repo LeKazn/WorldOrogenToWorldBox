@@ -74,6 +74,22 @@ namespace WorldOrogenToWorldBox.Mod
             }
         }
 
+        public static void ReloadAssets()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(ModFolderPath))
+                {
+                    ModIconSprite = CreateSpriteFromPng(Path.Combine(ModFolderPath, "icon.png"));
+                }
+                ImporterWindow.Instance?.RefreshLoadingSpritesheet();
+            }
+            catch (Exception ex)
+            {
+                ModEntry.LogWarning("ReloadAssets warning: " + ex.Message);
+            }
+        }
+
         private static void EnsureDirectory(string path)
         {
             try
@@ -158,7 +174,9 @@ namespace WorldOrogenToWorldBox.Mod
                 { "wo_importer_btn", "World Orogen" },
                 { "wo_importer_btn Description", "Import equirectangular World Orogen exports into a custom-sized WorldBox world." },
                 { "world_orogen_importer Title", "World Orogen Importer" },
-                { "wo_open_importer", "Open Importer" }
+                { "wo_open_importer", "Open Importer" },
+                { "wo_update_mod", "Update Mod" },
+                { "wo_update_dir", "Update Folder" }
             };
 
             foreach (var pair in keys)

@@ -85,5 +85,15 @@
   "wo_prev_temp": "Temperature...",
   "wo_prev_ice": "Ice & snow...",
   "wo_prev_minerals": "Minerals...",
-  "wo_prev_updating": "Updating..."
+  "wo_prev_updating": "Updating...",
+  "wo_update_mod": "Update Mod",
+  "wo_update_dir": "Update Folder",
+  "wo_update_running": "Updating WorldOrogenToWorldBox...\nPlease wait a moment.",
+  "wo_update_already_running": "An update is already in progress.",
+  "wo_update_dir_saved": "Update source directory saved:\n{0}",
+  "wo_update_dir_invalid": "Selected folder is neither a WorldOrogenToWorldBox repository nor a prebuilt mod folder:\n{0}",
+  "wo_update_restart_required": "Mod updated to v{0} from:\n{1}\n\nCode (DLL) changed.\nIMPORTANT: Restart WorldBox to apply the update.",
+  "wo_update_live_applied": "Mod updated to v{0} from:\n{1}\n\nOnly locales/assets changed and were applied live.\nNo restart required.",
+  "wo_update_up_to_date": "Mod is already up to date (v{0}).\nSource: {1}\nNo restart required.",
+  "wo_update_failed": "Update failed:\n{0}\n\nSee NeoModLoader console for full details."
 }

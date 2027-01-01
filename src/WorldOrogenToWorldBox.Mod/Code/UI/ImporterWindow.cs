@@ -453,6 +453,31 @@ namespace WorldOrogenToWorldBox.Mod.UI
             return tex;
         }
 
+        public void RefreshLoadingSpritesheet()
+        {
+            if (_loadingSheetTex != null)
+            {
+                UnityEngine.Object.Destroy(_loadingSheetTex);
+                _loadingSheetTex = null;
+            }
+
+            _loadingSheetTex = LoadLoadingSpritesheet();
+            if (_animImage == null)
+                return;
+
+            if (_loadingSheetTex != null)
+            {
+                _animImage.texture = _loadingSheetTex;
+                _animImage.color = Color.white;
+                _animImage.uvRect = new Rect(_animFrame / (float)AnimFrameCount, 0f, 1f / AnimFrameCount, 1f);
+            }
+            else
+            {
+                _animImage.texture = null;
+                _animImage.color = Color.clear;
+            }
+        }
+
         private void OnEnable()
         {
             if (Initialized)
@@ -669,6 +694,8 @@ namespace WorldOrogenToWorldBox.Mod.UI
 
         private void OnCancelClicked()
         {
+            if (WorldBoxWorldBuilder.Instance == null || !WorldBoxWorldBuilder.Instance.IsBusy)
+                return;
             SetGeneratingMode(true);
             SetCancelConfirmVisible(true);
         }

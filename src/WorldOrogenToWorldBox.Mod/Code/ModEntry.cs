@@ -24,6 +24,8 @@ namespace WorldOrogenToWorldBox.Mod
         {
             if (bar == null) return;
             bar.AddText("wo_open_importer_btn", "wo_open_importer", () => ModBootstrap.OpenImporterWindow(), pPrimary: true);
+            bar.AddText("wo_update_mod_btn", "wo_update_mod", () => ModSelfUpdater.TriggerUpdate(this), pPrimary: false);
+            bar.AddText("wo_update_dir_btn", "wo_update_dir", () => ModSelfUpdater.PickSourceDirectory(), pPrimary: false);
         }
     }
 }

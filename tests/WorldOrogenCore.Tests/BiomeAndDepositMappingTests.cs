@@ -515,5 +515,273 @@ namespace WorldOrogenCore.Tests
             Assert.True(treesWest > 20, $"Expected dense trees where woodCover=0.95, got {treesWest}.");
             Assert.Equal(0, treesEast);
         }
+
+        [Fact]
+        public void MineralAndFloraBalance_PrioritizesStoneAndTreesOverOre_AndExcludesFertileRiverbanks()
+        {
+            const int w = 96, h = 64;
+            int total = w * h;
+            float[] elev = new float[total];
+            byte[] rocks = new byte[total];
+            float[] oreMask = new float[total];
+            var waterKind = new RiverTileKind[total];
+            var isBank = new bool[total];
+            var baseTiles = new string[total];
+            var isLand = new bool[total];
+            var isCoastal = new bool[total];
+            int riverCount = 0;
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    bool isOcean = x < 4 || x >= w - 4 || y < 4 || y >= h - 4;
+                    if (isOcean)
+                    {
+                        elev[i] = -2.0f;
+                        baseTiles[i] = "deep_ocean";
+                        isLand[i] = false;
+                        continue;
+                    }
+
+                    isLand[i] = true;
+                    elev[i] = (x % 16 < 4) ? 2.6f : 0.6f; // mix of hills and soil_low
+                    baseTiles[i] = (x % 16 < 4) ? "hills" : "soil_low";
+                    rocks[i] = (x < 48) ? (byte)8 /* granite */ : (byte)6 /* basalt */;
+                    oreMask[i] = 0.90f; // intentionally aggressive ore mask, NO stone mask
+
+                    if (x == 48)
+                    {
+                        waterKind[i] = RiverTileKind.RiverShallow;
+                        baseTiles[i] = "shallow_waters";
+                        isLand[i] = false;
+                        riverCount++;
+                    }
+                    else if (x == 47 || x == 49)
+                    {
+                        isBank[i] = true;
+                    }
+                }
+            }
+
+            var river = new RiverNetworkResult(waterKind, isBank, riverCount, 0);
+            var terrain = new TerrainGrid(w, h, baseTiles, isLand, elev, isCoastal, river);
+            var settings = new ImportSettings
+            {
+                BeachWidthTiles = 0,
+                RiverBankStyle = RiverBankStyle.FertileSoil,
+                MineralDensity = 0.8f,
+                FloraDensity = 0.8f,
+                SpawnWildlife = false,
+                Seed = 42
+            };
+            var biomes = BiomeClassifier.Classify(terrain, null, null, null, null, null, null, null, null, rocks, null, null, settings);
+            var masks = new Dictionary<MineralKind, float[]> { [MineralKind.Ore] = oreMask };
+
+            var depositPlan = DepositClassifier.Plan(terrain, biomes, masks, null, rocks, settings);
+            var (flora, _) = FloraFaunaPlanner.Plan(terrain, biomes, null, null, null, depositPlan.Placements, settings);
+
+            int stoneCount = 0;
+            int oreCount = 0;
+            int onBankCount = 0;
+            foreach (var m in depositPlan.Placements)
+            {
+                if (m.Kind == MineralKind.Stone) stoneCount++;
+                else if (m.Kind == MineralKind.Ore) oreCount++;
+                if (isBank[m.Y * w + m.X]) onBankCount++;
+            }
+
+            Assert.True(depositPlan.Placements.Count > 0, "Expected mineral placements.");
+            Assert.True(stoneCount > 0, $"Expected natural Stone outcrops even without a stone mask (got {stoneCount}).");
+            Assert.True(oreCount <= depositPlan.Placements.Count * 0.55,
+                $"Ore must not dominate world minerals (ore={oreCount}, total={depositPlan.Placements.Count}).");
+            Assert.Equal(0, onBankCount);
+            Assert.True(flora.Count > depositPlan.Placements.Count * 3,
+                $"Flora should vastly outnumber minerals (flora={flora.Count}, minerals={depositPlan.Placements.Count}).");
+        }
+
+        [Fact]
+        public void FertileRiverbanks_PrioritizeBerryBushesOverOtherRiparianFlora()
+        {
+            const int w = 64, h = 48;
+            int total = w * h;
+            float[] elev = new float[total];
+            string[] baseTiles = new string[total];
+            bool[] isLand = new bool[total];
+            bool[] isCoastal = new bool[total];
+            var waterKind = new RiverTileKind[total];
+            var isBank = new bool[total];
+            int riverCount = 0;
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    if (x == 32)
+                    {
+                        elev[i] = -0.1f;
+                        baseTiles[i] = "shallow_waters";
+                        isLand[i] = false;
+                        waterKind[i] = RiverTileKind.RiverShallow;
+                        riverCount++;
+                    }
+                    else
+                    {
+                        elev[i] = 0.5f;
+                        baseTiles[i] = "soil_low";
+                        isLand[i] = true;
+                        if (x == 31 || x == 33)
+                            isBank[i] = true;
+                    }
+                }
+            }
+
+            var river = new RiverNetworkResult(waterKind, isBank, riverCount, 0);
+            var terrain = new TerrainGrid(w, h, baseTiles, isLand, elev, isCoastal, river);
+            var settings = new ImportSettings
+            {
+                BeachWidthTiles = 0,
+                RiverBankStyle = RiverBankStyle.FertileSoil,
+                FloraDensity = 0.8f,
+                SpawnWildlife = false,
+                Seed = 17
+            };
+            var biomes = BiomeClassifier.Classify(terrain, null, null, null, null, null, null, null, null, null, null, null, settings);
+            var (flora, _) = FloraFaunaPlanner.Plan(terrain, biomes, null, null, null, System.Array.Empty<MineralPlacement>(), settings);
+
+            int riparianTotal = 0;
+            int riparianBushes = 0;
+            foreach (var f in flora)
+            {
+                int i = f.Y * w + f.X;
+                bool isRiparian = isBank[i] ||
+                    (f.X > 0 && isBank[i - 1]) ||
+                    (f.X + 1 < w && isBank[i + 1]) ||
+                    (f.Y > 0 && isBank[i - w]) ||
+                    (f.Y + 1 < h && isBank[i + w]);
+                if (!isRiparian) continue;
+                riparianTotal++;
+                if (f.Kind == FloraKind.Bush) riparianBushes++;
+            }
+
+            Assert.True(riparianBushes > 15, $"Expected abundant berry bushes on fertile riverbanks, got {riparianBushes}.");
+            Assert.True(riparianBushes > riparianTotal * 0.5,
+                $"Berry bushes should form majority of fertile riverbank flora (bushes={riparianBushes}/{riparianTotal}).");
+        }
+
+        [Fact]
+        public void SpecialBiomeSites_RespectNaturalRiverAndMountainBarriers()
+        {
+            const int w = 96, h = 64;
+            int total = w * h;
+            foreach (bool useMountainBarrier in new[] { false, true })
+            {
+                float[] elev = new float[total];
+                string[] baseTiles = new string[total];
+                bool[] isLand = new bool[total];
+                bool[] isCoastal = new bool[total];
+                byte[] koppen = new byte[total];
+                byte[] rocks = new byte[total];
+                float[] gems = new float[total];
+                var waterKind = new RiverTileKind[total];
+                var isBank = new bool[total];
+                int riverCount = 0;
+
+                for (int y = 0; y < h; y++)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = y * w + x;
+                        bool isOcean = x < 4 || x >= w - 4 || y < 4 || y >= h - 4;
+                        if (isOcean)
+                        {
+                            elev[i] = -2.5f;
+                            baseTiles[i] = "deep_ocean";
+                            isLand[i] = false;
+                            koppen[i] = 0;
+                            continue;
+                        }
+
+                        elev[i] = 0.5f;
+                        baseTiles[i] = "soil_low";
+                        isLand[i] = true;
+                        koppen[i] = 9; // Cfb grass
+                        rocks[i] = 8; // granite
+
+                        // Full-length natural barrier at x = 48 separating west and east sides.
+                        if (x == 48)
+                        {
+                            if (useMountainBarrier)
+                            {
+                                elev[i] = 3.8f;
+                                baseTiles[i] = "mountains";
+                            }
+                            else
+                            {
+                                elev[i] = -0.1f;
+                                baseTiles[i] = "shallow_waters";
+                                isLand[i] = false;
+                                waterKind[i] = RiverTileKind.RiverShallow;
+                                riverCount++;
+                            }
+                        }
+
+                        // Gem hotspot pressed close against the west side of the barrier.
+                        if (x >= 40 && x <= 46 && y >= 26 && y <= 36)
+                        {
+                            elev[i] = 1.4f;
+                            baseTiles[i] = "soil_high";
+                            gems[i] = 0.95f;
+                        }
+                    }
+                }
+
+                var river = useMountainBarrier ? null : new RiverNetworkResult(waterKind, isBank, riverCount, 0);
+                var terrain = new TerrainGrid(w, h, baseTiles, isLand, elev, isCoastal, river);
+                var settings = new ImportSettings { EnableThematicBiomes = true, BeachWidthTiles = 0, Seed = 42 };
+                var biomes = BiomeClassifier.Classify(terrain, koppen, null, null, null, null, null, null, null, rocks, null, gems, settings);
+
+                int crystalWest = 0;
+                int crystalEast = 0;
+                for (int y = 0; y < h; y++)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        if (biomes.BiomeIds[y * w + x] != "crystal") continue;
+                        if (x < 48) crystalWest++;
+                        else if (x > 48) crystalEast++;
+                    }
+                }
+
+                Assert.True(crystalWest > 0, $"Expected crystal site west of barrier (mountain={useMountainBarrier}).");
+                Assert.Equal(0, crystalEast);
+            }
+        }
+
+        [Fact]
+        public void BuildGemHotspots_ReturnsNullWhenMissingOrAllZero()
+        {
+            Assert.Null(DepositClassifier.BuildGemHotspots(16, null));
+            Assert.Null(DepositClassifier.BuildGemHotspots(16, new Dictionary<MineralKind, float[]>()));
+            Assert.Null(DepositClassifier.BuildGemHotspots(16, new Dictionary<MineralKind, float[]>
+            {
+                [MineralKind.Ore] = new float[] { 0.8f, 0.9f }
+            }));
+            Assert.Null(DepositClassifier.BuildGemHotspots(16, new Dictionary<MineralKind, float[]>
+            {
+                [MineralKind.Mythril] = new float[16]
+            }));
+
+            var valid = new float[16];
+            valid[5] = 0.75f;
+            float[]? result = DepositClassifier.BuildGemHotspots(16, new Dictionary<MineralKind, float[]>
+            {
+                [MineralKind.Mythril] = valid
+            });
+            Assert.NotNull(result);
+            Assert.Equal(0.75f, result![5]);
+        }
     }
 }

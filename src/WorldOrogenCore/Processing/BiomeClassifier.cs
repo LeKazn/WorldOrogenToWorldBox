@@ -28,7 +28,7 @@ namespace WorldOrogenCore.Processing
     public static class BiomeClassifier
     {
         private const float EnvironmentalLapseCPerKm = 6.5f;
-        private const double SpecialSiteMaxLandShare = 0.065;
+        private const double SpecialSiteMaxLandShare = 0.072;
 
         private static readonly string[] WarmNaturalBiomes =
         {
@@ -700,9 +700,9 @@ namespace WorldOrogenCore.Processing
             ushort[] monoDist = ComputeMonotonyDistance(biomeIds, terrain, w, h, wrapX);
 
             float mapScale = Math.Max(0.75f, Math.Min(5.5f, (float)Math.Sqrt((double)w * h) / 220f));
-            int minSiteSpacing = Math.Max(14, (int)Math.Round(24f * mapScale));
-            int baseRadius = Math.Max(4, (int)Math.Round(6.5f * mapScale));
-            int maxRadius = Math.Max(4, (int)Math.Round(baseRadius * 1.45f));
+            int minSiteSpacing = Math.Max(20, (int)Math.Round(34f * mapScale));
+            int baseRadius = Math.Max(4, (int)Math.Round(7.2f * mapScale));
+            int maxRadius = Math.Max(5, (int)Math.Round(baseRadius * 1.50f));
             int maxSpecialTiles = Math.Max(28, (int)(habitableCount * SpecialSiteMaxLandShare));
             int minMonoRadius = Math.Max(4, (int)Math.Round(5.5f * mapScale));
             int sampleStep = Math.Max(3, minSiteSpacing / 5);
@@ -824,6 +824,14 @@ namespace WorldOrogenCore.Processing
 
             var accepted = new List<(int X, int Y)>();
             var biomeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var paintedSpecial = new bool[total];
+            var visitStamp = new int[total];
+            var costMap = new Dictionary<int, float>(512);
+            var heap = new CostMinHeap(512);
+            var paintedBuf = new List<int>(512);
+            var pinholeCandidates = new HashSet<int>();
+            var pinholeFill = new List<int>();
+            int currentStamp = 0;
             int paintedTotal = 0;
 
             // Track remaining budget and apply a gentle variety rotation across accepted monotonous sites.
@@ -840,7 +848,6 @@ namespace WorldOrogenCore.Processing
 
                     if (IsTooCloseToSite(accepted, cand.X, cand.Y, w, minSiteSpacing, wrapX))
                     {
-                        // Mark invalid permanently since accepted sites only grow.
                         candidates[ci] = new SpecialSiteCandidate(cand.X, cand.Y, cand.Biome, -1f, 0, false, false);
                         continue;
                     }
@@ -856,7 +863,6 @@ namespace WorldOrogenCore.Processing
 
                 if (pickIdx < 0)
                 {
-                    // Drop the scanned window if none remained valid, otherwise stop.
                     bool anyLeft = false;
                     for (int ci = scanLimit; ci < candidates.Count; ci++)
                     {
@@ -887,8 +893,11 @@ namespace WorldOrogenCore.Processing
                     if (alt != null) siteBiome = alt;
                 }
 
-                int paintedNow = StampOrganicSite(
+                currentStamp++;
+                int paintedNow = GrowNoiseBarrierSite(
                     terrain, tileIds, biomeIds, frozen,
+                    paintedSpecial, visitStamp, currentStamp, costMap, heap,
+                    paintedBuf, pinholeCandidates, pinholeFill,
                     chosen.X, chosen.Y, siteBiome, chosen.DesiredRadius,
                     chosen.AllowOverwritePermafrost, settings.Seed, wrapX,
                     maxSpecialTiles - paintedTotal);
@@ -1219,11 +1228,19 @@ namespace WorldOrogenCore.Processing
             return false;
         }
 
-        private static int StampOrganicSite(
+        private static int GrowNoiseBarrierSite(
             TerrainGrid terrain,
             string[] tileIds,
             string[] biomeIds,
             bool[] frozen,
+            bool[] paintedSpecial,
+            int[] visitStamp,
+            int currentStamp,
+            Dictionary<int, float> costMap,
+            CostMinHeap heap,
+            List<int> paintedBuf,
+            HashSet<int> pinholeCandidates,
+            List<int> pinholeFill,
             int cx,
             int cy,
             string siteBiome,
@@ -1237,42 +1254,164 @@ namespace WorldOrogenCore.Processing
 
             int w = terrain.Width;
             int h = terrain.Height;
-            int bound = radius + 2;
+            int seedIdx = cy * w + cx;
+            if (!IsHabitableForSpecialSite(terrain, seedIdx)) return 0;
+            if (paintedSpecial[seedIdx]) return 0;
+            if (!allowOverwritePermafrost && biomeIds[seedIdx] == "permafrost") return 0;
+
+            string seedHostBiome = biomeIds[seedIdx];
+            int targetArea = Math.Max(18, Math.Min(remainingBudget, (int)(radius * radius * 2.4)));
+            float noiseScale = Math.Max(5f, radius * 1.15f);
+            float maxCost = 5.5f + radius * 1.85f;
             int siteSeed = seed + cx * 733 + cy * 1999;
-            int painted = 0;
 
-            for (int dy = -bound; dy <= bound && painted < remainingBudget; dy++)
+            costMap.Clear();
+            heap.Clear();
+            paintedBuf.Clear();
+
+            visitStamp[seedIdx] = currentStamp;
+            costMap[seedIdx] = 0f;
+            heap.Push(0f, seedIdx);
+
+            while (heap.Count > 0 && paintedBuf.Count < targetArea)
             {
-                int ny = cy + dy;
-                if (ny < 0 || ny >= h) continue;
-                int rowOff = ny * w;
+                heap.Pop(out float curCost, out int cur);
+                if (curCost > maxCost) break;
+                if (paintedSpecial[cur]) continue;
 
-                for (int dx = -bound; dx <= bound && painted < remainingBudget; dx++)
+                if (visitStamp[cur] == currentStamp && costMap.TryGetValue(cur, out float recorded) && curCost > recorded + 1e-4f)
+                    continue;
+
+                string soilBase = terrain.BaseTiles[cur] == "soil_high" ? "soil_high" : "soil_low";
+                string suffix = soilBase == "soil_high" ? "_high" : "_low";
+                tileIds[cur] = $"{soilBase}:{siteBiome}{suffix}";
+                biomeIds[cur] = siteBiome;
+                frozen[cur] = false;
+                paintedSpecial[cur] = true;
+                paintedBuf.Add(cur);
+
+                int x = cur % w;
+                int y = cur / w;
+                float curElev = terrain.ElevationKm[cur];
+
+                // Expand across 4-connected neighbors; hard-stop at oceans, rivers, lakes, beaches, hills, mountains, summits, and other special sites.
+                if (y > 0)
+                    TryExpandNeighbor(terrain, biomeIds, paintedSpecial, visitStamp, currentStamp, costMap, heap, curElev, curCost, x, y - 1, w, seedHostBiome, allowOverwritePermafrost, siteSeed, noiseScale, maxCost);
+                if (y + 1 < h)
+                    TryExpandNeighbor(terrain, biomeIds, paintedSpecial, visitStamp, currentStamp, costMap, heap, curElev, curCost, x, y + 1, w, seedHostBiome, allowOverwritePermafrost, siteSeed, noiseScale, maxCost);
+
+                int lx = wrapX ? (x - 1 + w) % w : x - 1;
+                if (lx >= 0)
+                    TryExpandNeighbor(terrain, biomeIds, paintedSpecial, visitStamp, currentStamp, costMap, heap, curElev, curCost, lx, y, w, seedHostBiome, allowOverwritePermafrost, siteSeed, noiseScale, maxCost);
+
+                int rx = wrapX ? (x + 1) % w : x + 1;
+                if (rx < w)
+                    TryExpandNeighbor(terrain, biomeIds, paintedSpecial, visitStamp, currentStamp, costMap, heap, curElev, curCost, rx, y, w, seedHostBiome, allowOverwritePermafrost, siteSeed, noiseScale, maxCost);
+            }
+
+            // 1-pass organic pinhole fill: fill 1-tile habitable pockets surrounded by 3-4 tiles of the same special biome.
+            if (paintedBuf.Count > 0 && paintedBuf.Count < remainingBudget)
+            {
+                pinholeCandidates.Clear();
+                pinholeFill.Clear();
+
+                for (int k = 0; k < paintedBuf.Count; k++)
                 {
-                    int nx = cx + dx;
-                    if (wrapX)
-                        nx = (nx + w) % w;
-                    else if (nx < 0 || nx >= w)
-                        continue;
+                    int idx = paintedBuf[k];
+                    int x = idx % w;
+                    int y = idx / w;
 
-                    float dist = (float)Math.Sqrt(dx * dx + dy * dy);
-                    float warp = (DeterministicNoise01(nx, ny, siteSeed) - 0.5f) * 0.55f;
-                    if (dist / radius + warp > 1.0f) continue;
+                    if (y > 0) AddPinholeCandidate(terrain, biomeIds, paintedSpecial, pinholeCandidates, idx - w, allowOverwritePermafrost);
+                    if (y + 1 < h) AddPinholeCandidate(terrain, biomeIds, paintedSpecial, pinholeCandidates, idx + w, allowOverwritePermafrost);
+                    int lx = wrapX ? (x - 1 + w) % w : x - 1;
+                    if (lx >= 0) AddPinholeCandidate(terrain, biomeIds, paintedSpecial, pinholeCandidates, y * w + lx, allowOverwritePermafrost);
+                    int rx = wrapX ? (x + 1) % w : x + 1;
+                    if (rx < w) AddPinholeCandidate(terrain, biomeIds, paintedSpecial, pinholeCandidates, y * w + rx, allowOverwritePermafrost);
+                }
 
-                    int ni = rowOff + nx;
-                    if (!IsHabitableForSpecialSite(terrain, ni)) continue;
-                    if (!allowOverwritePermafrost && biomeIds[ni] == "permafrost") continue;
+                foreach (int cand in pinholeCandidates)
+                {
+                    int x = cand % w;
+                    int y = cand / w;
+                    int hits = 0;
+                    if (y > 0 && paintedSpecial[cand - w] && biomeIds[cand - w] == siteBiome) hits++;
+                    if (y + 1 < h && paintedSpecial[cand + w] && biomeIds[cand + w] == siteBiome) hits++;
+                    int lx = wrapX ? (x - 1 + w) % w : x - 1;
+                    if (lx >= 0 && paintedSpecial[y * w + lx] && biomeIds[y * w + lx] == siteBiome) hits++;
+                    int rx = wrapX ? (x + 1) % w : x + 1;
+                    if (rx < w && paintedSpecial[y * w + rx] && biomeIds[y * w + rx] == siteBiome) hits++;
 
+                    if (hits >= 3)
+                        pinholeFill.Add(cand);
+                }
+
+                for (int k = 0; k < pinholeFill.Count && paintedBuf.Count < remainingBudget; k++)
+                {
+                    int ni = pinholeFill[k];
                     string soilBase = terrain.BaseTiles[ni] == "soil_high" ? "soil_high" : "soil_low";
                     string suffix = soilBase == "soil_high" ? "_high" : "_low";
                     tileIds[ni] = $"{soilBase}:{siteBiome}{suffix}";
                     biomeIds[ni] = siteBiome;
                     frozen[ni] = false;
-                    painted++;
+                    paintedSpecial[ni] = true;
+                    paintedBuf.Add(ni);
                 }
             }
 
-            return painted;
+            return paintedBuf.Count;
+        }
+
+        private static void TryExpandNeighbor(
+            TerrainGrid terrain,
+            string[] biomeIds,
+            bool[] paintedSpecial,
+            int[] visitStamp,
+            int currentStamp,
+            Dictionary<int, float> costMap,
+            CostMinHeap heap,
+            float curElev,
+            float curCost,
+            int nx,
+            int ny,
+            int w,
+            string seedHostBiome,
+            bool allowOverwritePermafrost,
+            int siteSeed,
+            float noiseScale,
+            float maxCost)
+        {
+            int ni = ny * w + nx;
+            if (!IsHabitableForSpecialSite(terrain, ni)) return;
+            if (paintedSpecial[ni]) return;
+            if (!allowOverwritePermafrost && biomeIds[ni] == "permafrost") return;
+
+            float noise = FbmNoise01(nx, ny, siteSeed, noiseScale);
+            float elevDiff = Math.Abs(terrain.ElevationKm[ni] - curElev);
+            float biomeShift = string.Equals(biomeIds[ni], seedHostBiome, StringComparison.Ordinal) ? 0f : 1.75f;
+            float stepCost = 0.45f + 2.35f * noise + elevDiff * 4.0f + biomeShift;
+            float nextCost = curCost + stepCost;
+            if (nextCost > maxCost) return;
+
+            if (visitStamp[ni] != currentStamp || nextCost < costMap[ni])
+            {
+                visitStamp[ni] = currentStamp;
+                costMap[ni] = nextCost;
+                heap.Push(nextCost, ni);
+            }
+        }
+
+        private static void AddPinholeCandidate(
+            TerrainGrid terrain,
+            string[] biomeIds,
+            bool[] paintedSpecial,
+            HashSet<int> candidates,
+            int ni,
+            bool allowOverwritePermafrost)
+        {
+            if (paintedSpecial[ni]) return;
+            if (!IsHabitableForSpecialSite(terrain, ni)) return;
+            if (!allowOverwritePermafrost && biomeIds[ni] == "permafrost") return;
+            candidates.Add(ni);
         }
 
         private static bool IsWaterTile(string baseTile)
@@ -1284,7 +1423,37 @@ namespace WorldOrogenCore.Processing
             return (float)(28.0 - latNorm * 45.0);
         }
 
-        private static float DeterministicNoise01(int x, int y, int seed)
+        private static float FbmNoise01(int x, int y, int seed, float scale)
+        {
+            float warpScale = scale * 1.4f;
+            float wx = (SmoothValueNoise01(x / warpScale, y / warpScale, seed + 101) - 0.5f) * scale * 0.55f;
+            float wy = (SmoothValueNoise01(x / warpScale, y / warpScale, seed + 211) - 0.5f) * scale * 0.55f;
+            float px = x + wx;
+            float py = y + wy;
+            float o1 = SmoothValueNoise01(px / scale, py / scale, seed);
+            float o2 = SmoothValueNoise01(px / (scale * 0.5f), py / (scale * 0.5f), seed + 307);
+            float o3 = SmoothValueNoise01(px / (scale * 0.25f), py / (scale * 0.25f), seed + 409);
+            return o1 * 0.57f + o2 * 0.29f + o3 * 0.14f;
+        }
+
+        private static float SmoothValueNoise01(float fx, float fy, int seed)
+        {
+            int gx = (int)Math.Floor(fx);
+            int gy = (int)Math.Floor(fy);
+            float tx = SmoothStep01(fx - gx);
+            float ty = SmoothStep01(fy - gy);
+            float v00 = Hash01(gx, gy, seed);
+            float v10 = Hash01(gx + 1, gy, seed);
+            float v01 = Hash01(gx, gy + 1, seed);
+            float v11 = Hash01(gx + 1, gy + 1, seed);
+            float top = v00 + (v10 - v00) * tx;
+            float bot = v01 + (v11 - v01) * tx;
+            return top + (bot - top) * ty;
+        }
+
+        private static float SmoothStep01(float t) => t * t * (3f - 2f * t);
+
+        internal static float DeterministicNoise01(int x, int y, int seed)
         {
             // Smooth-ish value hash blended over 4x4 cell blocks so borders look organic rather than noisy.
             int gx = x >> 2;
@@ -1308,6 +1477,74 @@ namespace WorldOrogenCore.Processing
                 h = (h ^ (h >> 13)) * 1274126177;
                 h ^= h >> 16;
                 return (h & 0x7FFFFFFF) / 2147483647f;
+            }
+        }
+
+        private sealed class CostMinHeap
+        {
+            private float[] _costs;
+            private int[] _indices;
+            public int Count { get; private set; }
+
+            public CostMinHeap(int initialCapacity)
+            {
+                int cap = Math.Max(16, initialCapacity);
+                _costs = new float[cap];
+                _indices = new int[cap];
+            }
+
+            public void Clear() => Count = 0;
+
+            public void Push(float cost, int tileIndex)
+            {
+                if (Count == _costs.Length)
+                {
+                    int newCap = _costs.Length * 2;
+                    Array.Resize(ref _costs, newCap);
+                    Array.Resize(ref _indices, newCap);
+                }
+
+                int i = Count++;
+                while (i > 0)
+                {
+                    int parent = (i - 1) >> 1;
+                    if (_costs[parent] <= cost) break;
+                    _costs[i] = _costs[parent];
+                    _indices[i] = _indices[parent];
+                    i = parent;
+                }
+                _costs[i] = cost;
+                _indices[i] = tileIndex;
+            }
+
+            public void Pop(out float cost, out int tileIndex)
+            {
+                cost = _costs[0];
+                tileIndex = _indices[0];
+                Count--;
+                if (Count == 0) return;
+
+                float lastCost = _costs[Count];
+                int lastIdx = _indices[Count];
+                int i = 0;
+                int half = Count >> 1;
+                while (i < half)
+                {
+                    int child = (i << 1) + 1;
+                    float childCost = _costs[child];
+                    int right = child + 1;
+                    if (right < Count && _costs[right] < childCost)
+                    {
+                        child = right;
+                        childCost = _costs[right];
+                    }
+                    if (lastCost <= childCost) break;
+                    _costs[i] = childCost;
+                    _indices[i] = _indices[child];
+                    i = child;
+                }
+                _costs[i] = lastCost;
+                _indices[i] = lastIdx;
             }
         }
     }

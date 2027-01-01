@@ -5,13 +5,22 @@ using WorldOrogenCore.Output;
 namespace WorldOrogenCore.Processing
 {
     /// <summary>
-    /// Deterministically plans trees, bushes, cacti, flowers, and capped biome-native wildlife
+    /// Deterministically plans trees, riverbank berry bushes, cacti, flowers, and capped biome-native wildlife
     /// ready for WorldBox 0.51.2 simulation via native post-load placement.
+    /// Pre-checks WorldBox's BuildingFundament(1,1,1,0) footprint and reserves 1-tile canopy spacing so
+    /// placed forests and fertile riparian berry bushes succeed cleanly without crowding.
     /// </summary>
     public static class FloraFaunaPlanner
     {
         public const int AbsoluteFloraCap = 60000;
         public const int AbsoluteWildlifeCap = 850;
+
+        // Verified against WorldBox 0.51.2 BuildingLibrary.cs fruit_bush.biome_tags_growth
+        private static readonly HashSet<string> BerryBushBiomes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "grass", "jungle", "savanna", "birch", "maple", "flower",
+            "clover", "enchanted", "mushroom", "lemon", "garlic"
+        };
 
         public static (List<FloraPlacement> Flora, List<WildlifePlacement> Wildlife) Plan(
             TerrainGrid terrain,
@@ -73,16 +82,77 @@ namespace WorldOrogenCore.Processing
 
             if (floraDensity > 0.001f && landTiles > 0)
             {
+                var canopyOccupied = new bool[total];
+
+                // Pass 1: Prioritize fertile riverbank berry bushes (fruit_bush) along river meadows.
+                bool[]? isFertileRiparian = null;
+                if (terrain.Rivers != null && settings.RiverBankStyle == RiverBankStyle.FertileSoil)
+                {
+                    isFertileRiparian = BuildFertileRiparianMask(terrain, w, h);
+                    for (int y = 0; y < h; y++)
+                    {
+                        int rowOff = y * w;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int i = rowOff + x;
+                            if (!isFertileRiparian[i] || blocked[i] || canopyOccupied[i]) continue;
+
+                            string biome = biomes.BiomeIds[i];
+                            if (!BerryBushBiomes.Contains(biome)) continue;
+
+                            float roll = BiomeClassifier.Hash01(x, y, settings.Seed + 27193);
+                            if (CanFitFloraFootprint1110(terrain, biomes, blocked, x, y, biome, requireSameBiome: false, BerryBushBiomes))
+                            {
+                                float bankChance = Math.Min(0.75f, (0.45f + 0.35f * floraDensity) * landScaleFactor);
+                                if (roll < bankChance)
+                                {
+                                    float kindRoll = BiomeClassifier.Hash01(x, y, settings.Seed + 14503);
+                                    byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
+                                    if (kindRoll < 0.78f)
+                                    {
+                                        flora.Add(new FloraPlacement(x, y, FloraKind.Bush, biome, variant));
+                                        MarkCanopy(canopyOccupied, w, h, x, y);
+                                    }
+                                    else if (kindRoll < 0.90f &&
+                                             (woodCover == null || woodCover[i] >= 0.15f) &&
+                                             CanFitFloraFootprint1110(terrain, biomes, blocked, x, y, biome, requireSameBiome: true, null))
+                                    {
+                                        flora.Add(new FloraPlacement(x, y, FloraKind.Tree, biome, variant));
+                                        MarkCanopy(canopyOccupied, w, h, x, y);
+                                    }
+                                    else
+                                    {
+                                        flora.Add(new FloraPlacement(x, y, FloraKind.Flower, biome, variant));
+                                    }
+                                }
+                            }
+                            else if (terrain.Rivers.IsBank[i])
+                            {
+                                // Waterline tiles where 3x2 fruit_bush cannot fit still receive delicate 1x1 flora.
+                                float flowerChance = 0.22f * floraDensity * landScaleFactor;
+                                if (roll < flowerChance)
+                                {
+                                    byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
+                                    flora.Add(new FloraPlacement(x, y, FloraKind.Flower, biome, variant));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pass 2: Forests, groves, and general biome flora with organic grove modulation.
                 for (int y = 0; y < h; y++)
                 {
+                    int rowOff = y * w;
                     for (int x = 0; x < w; x++)
                     {
-                        int i = y * w + x;
+                        int i = rowOff + x;
                         string baseTile = terrain.BaseTiles[i];
                         if (baseTile != "soil_low" && baseTile != "soil_high" && baseTile != "sand")
                             continue;
 
                         if (blocked[i]) continue;
+                        if (isFertileRiparian != null && isFertileRiparian[i]) continue;
 
                         string biome = biomes.BiomeIds[i];
                         float baseVeg = GetBiomeVegetationBaseline(biome);
@@ -104,9 +174,10 @@ namespace WorldOrogenCore.Processing
                             climateMult = 0.5f * climateMult + 0.5f * satMult;
                         }
 
-                        // Keep a slight riparian lushness bonus along riverbanks.
                         if (terrain.Rivers != null && terrain.Rivers.IsBank[i])
                             climateMult = Math.Min(1.5f, climateMult + 0.25f);
+
+                        float groveNoise = 0.65f + 0.70f * BiomeClassifier.DeterministicNoise01(x, y, settings.Seed + 5151);
 
                         float vegChance;
                         bool allowTrees = true;
@@ -116,10 +187,10 @@ namespace WorldOrogenCore.Processing
                             woodVal = Math.Max(0f, Math.Min(1f, woodCover[i]));
                             if (woodVal >= 0.08f)
                             {
-                                float woodMult = 0.35f + 1.25f * woodVal;
+                                float woodMult = 0.50f + 1.35f * woodVal;
                                 float blendedMult = woodMult * (0.75f + 0.25f * climateMult);
                                 float woodBase = Math.Max(baseVeg, 0.50f);
-                                vegChance = Math.Min(0.68f, woodBase * blendedMult * floraDensity * 0.58f) * landScaleFactor;
+                                vegChance = Math.Min(0.72f, woodBase * blendedMult * groveNoise * floraDensity * 0.68f) * landScaleFactor;
                             }
                             else
                             {
@@ -130,14 +201,51 @@ namespace WorldOrogenCore.Processing
                         }
                         else
                         {
-                            vegChance = Math.Min(0.65f, baseVeg * climateMult * floraDensity * 0.55f) * landScaleFactor;
+                            vegChance = Math.Min(0.72f, baseVeg * climateMult * groveNoise * floraDensity * 0.72f) * landScaleFactor;
                         }
 
                         float roll = BiomeClassifier.Hash01(x, y, settings.Seed + 31337);
-                        if (roll < vegChance)
+                        if (roll >= vegChance) continue;
+
+                        FloraKind kind = PickFloraKind(biome, x, y, settings.Seed, allowTrees, woodVal);
+                        byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
+
+                        if (kind == FloraKind.Tree)
                         {
-                            FloraKind kind = PickFloraKind(biome, x, y, settings.Seed, allowTrees, woodVal);
-                            byte variant = (byte)(Math.Floor(BiomeClassifier.Hash01(x, y, settings.Seed + 4242) * 4f));
+                            if (!canopyOccupied[i] && CanFitFloraFootprint1110(terrain, biomes, blocked, x, y, biome, requireSameBiome: true, null))
+                            {
+                                flora.Add(new FloraPlacement(x, y, FloraKind.Tree, biome, variant));
+                                MarkCanopy(canopyOccupied, w, h, x, y);
+                            }
+                            else if (BiomeClassifier.Hash01(x, y, settings.Seed + 1907) < 0.30f)
+                            {
+                                FloraKind small = (biome == "mushroom" || biome == "swamp") ? FloraKind.Mushroom : FloraKind.Flower;
+                                flora.Add(new FloraPlacement(x, y, small, biome, variant));
+                            }
+                        }
+                        else if (kind == FloraKind.Bush)
+                        {
+                            if (!canopyOccupied[i] && BerryBushBiomes.Contains(biome) &&
+                                CanFitFloraFootprint1110(terrain, biomes, blocked, x, y, biome, requireSameBiome: false, BerryBushBiomes))
+                            {
+                                flora.Add(new FloraPlacement(x, y, FloraKind.Bush, biome, variant));
+                                MarkCanopy(canopyOccupied, w, h, x, y);
+                            }
+                            else if (BiomeClassifier.Hash01(x, y, settings.Seed + 2089) < 0.35f)
+                            {
+                                flora.Add(new FloraPlacement(x, y, FloraKind.Flower, biome, variant));
+                            }
+                        }
+                        else if (kind == FloraKind.Cactus)
+                        {
+                            if (!canopyOccupied[i] && CanFitFloraFootprint1110(terrain, biomes, blocked, x, y, biome, requireSameBiome: true, null, allowSand: true))
+                            {
+                                flora.Add(new FloraPlacement(x, y, FloraKind.Cactus, biome, variant));
+                                MarkCanopy(canopyOccupied, w, h, x, y);
+                            }
+                        }
+                        else
+                        {
                             flora.Add(new FloraPlacement(x, y, kind, biome, variant));
                         }
                     }
@@ -186,6 +294,101 @@ namespace WorldOrogenCore.Processing
             }
 
             return (flora, wildlife);
+        }
+
+        private static bool[] BuildFertileRiparianMask(TerrainGrid terrain, int w, int h)
+        {
+            int total = w * h;
+            var mask = new bool[total];
+            bool[] isBank = terrain.Rivers!.IsBank;
+
+            for (int y = 0; y < h; y++)
+            {
+                int rowOff = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    int i = rowOff + x;
+                    string bt = terrain.BaseTiles[i];
+                    if (bt != "soil_low" && bt != "soil_high") continue;
+
+                    if (isBank[i] ||
+                        (x > 0 && isBank[i - 1]) ||
+                        (x < w - 1 && isBank[i + 1]) ||
+                        (y > 0 && isBank[i - w]) ||
+                        (y < h - 1 && isBank[i + w]))
+                    {
+                        mask[i] = true;
+                    }
+                }
+            }
+
+            return mask;
+        }
+
+        private static bool CanFitFloraFootprint1110(
+            TerrainGrid terrain,
+            BiomeGrid biomes,
+            bool[] blocked,
+            int x,
+            int y,
+            string expectedBiome,
+            bool requireSameBiome,
+            HashSet<string>? allowedBiomes,
+            bool allowSand = false)
+        {
+            int w = terrain.Width;
+            int h = terrain.Height;
+            // WorldBox BuildingFundament(1, 1, 1, 0) in PNG top-down coords: x-1..x+1, y-1..y.
+            if (x < 1 || x >= w - 1 || y < 1 || y >= h)
+                return false;
+
+            for (int ny = y - 1; ny <= y; ny++)
+            {
+                int rowOff = ny * w;
+                for (int nx = x - 1; nx <= x + 1; nx++)
+                {
+                    int ni = rowOff + nx;
+                    if (blocked[ni]) return false;
+
+                    string bt = terrain.BaseTiles[ni];
+                    if (allowSand)
+                    {
+                        if (bt != "sand" && bt != "soil_low" && bt != "soil_high")
+                            return false;
+                    }
+                    else
+                    {
+                        if (bt != "soil_low" && bt != "soil_high")
+                            return false;
+                    }
+
+                    if (requireSameBiome)
+                    {
+                        if (!string.Equals(biomes.BiomeIds[ni], expectedBiome, StringComparison.Ordinal))
+                            return false;
+                    }
+                    else if (allowedBiomes != null && !allowedBiomes.Contains(biomes.BiomeIds[ni]))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static void MarkCanopy(bool[] canopyOccupied, int w, int h, int cx, int cy)
+        {
+            int y0 = Math.Max(0, cy - 1);
+            int y1 = Math.Min(h - 1, cy + 1);
+            int x0 = Math.Max(0, cx - 1);
+            int x1 = Math.Min(w - 1, cx + 1);
+            for (int y = y0; y <= y1; y++)
+            {
+                int rowOff = y * w;
+                for (int x = x0; x <= x1; x++)
+                    canopyOccupied[rowOff + x] = true;
+            }
         }
 
         private static float GetBiomeVegetationBaseline(string biome) => biome switch

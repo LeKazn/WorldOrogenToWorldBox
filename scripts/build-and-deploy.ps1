@@ -119,6 +119,11 @@ if (Test-Path $assetsSrc) {
     Copy-Item $assetsSrc -Destination $deployAssets -Force
 }
 
+$updaterCfg = Join-Path $deployDir "updater_config.json"
+if (-not (Test-Path $updaterCfg)) {
+    @{ sourceDirectory = $repoRoot } | ConvertTo-Json | Set-Content -Path $updaterCfg -Encoding UTF8
+}
+
 # 6. Clear stale NML CompiledMods cache for this mod
 $compiledModsDir = Join-Path $GameDir "worldbox_Data\StreamingAssets\mods\NML\CompiledMods"
 if (Test-Path $compiledModsDir) {

@@ -20,6 +20,7 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
         private const int MaxLoggedWarnings = 10;
 
         private static MethodInfo _cachedAddBuilding;
+        private static Func<BuildingManager, BuildingAsset, WorldTile, bool, bool, BuildPlacingType, Building> _cachedAddBuildingDelegate;
         private static bool _addBuildingLookupDone;
 
         public static IEnumerator PopulateCoroutine(
@@ -236,7 +237,21 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
         private static bool TryPlaceBuilding(BuildingAsset asset, WorldTile tile, bool checkForBuild, out string error)
         {
             error = null;
-            MethodInfo mi = GetAddBuildingMethod();
+            EnsureAddBuildingLookup();
+            if (_cachedAddBuildingDelegate != null)
+            {
+                try
+                {
+                    return _cachedAddBuildingDelegate(World.world.buildings, asset, tile, checkForBuild, false, BuildPlacingType.New) != null;
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    return false;
+                }
+            }
+
+            MethodInfo mi = _cachedAddBuilding;
             if (mi == null)
             {
                 error = "Could not locate BuildingManager.addBuilding(BuildingAsset, WorldTile, bool, bool, BuildPlacingType).";
@@ -261,19 +276,32 @@ namespace WorldOrogenToWorldBox.Mod.WorldBoxIntegration
             }
         }
 
-        private static MethodInfo GetAddBuildingMethod()
+        private static void EnsureAddBuildingLookup()
         {
-            if (!_addBuildingLookupDone)
+            if (_addBuildingLookupDone) return;
+            _addBuildingLookupDone = true;
+
+            _cachedAddBuilding = typeof(BuildingManager).GetMethod(
+                "addBuilding",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(BuildingAsset), typeof(WorldTile), typeof(bool), typeof(bool), typeof(BuildPlacingType) },
+                null);
+
+            if (_cachedAddBuilding != null)
             {
-                _addBuildingLookupDone = true;
-                _cachedAddBuilding = typeof(BuildingManager).GetMethod(
-                    "addBuilding",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    null,
-                    new[] { typeof(BuildingAsset), typeof(WorldTile), typeof(bool), typeof(bool), typeof(BuildPlacingType) },
-                    null);
+                try
+                {
+                    _cachedAddBuildingDelegate = (Func<BuildingManager, BuildingAsset, WorldTile, bool, bool, BuildPlacingType, Building>)
+                        Delegate.CreateDelegate(
+                            typeof(Func<BuildingManager, BuildingAsset, WorldTile, bool, bool, BuildPlacingType, Building>),
+                            _cachedAddBuilding);
+                }
+                catch
+                {
+                    _cachedAddBuildingDelegate = null;
+                }
             }
-            return _cachedAddBuilding;
         }
 
         private static void FlushBuildingsContainer()

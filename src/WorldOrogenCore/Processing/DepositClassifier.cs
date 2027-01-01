@@ -218,13 +218,26 @@ namespace WorldOrogenCore.Processing
             return null;
         }
 
-        public static float[] BuildGemHotspots(int total, IReadOnlyDictionary<MineralKind, float[]>? masks)
+        public static float[]? BuildGemHotspots(int total, IReadOnlyDictionary<MineralKind, float[]>? masks)
         {
-            var hotspots = new float[total];
-            if (masks != null && masks.TryGetValue(MineralKind.Mythril, out float[]? mythrilMask))
+            if (masks == null || !masks.TryGetValue(MineralKind.Mythril, out float[]? mythrilMask))
+                return null;
+
+            bool anyPositive = false;
+            int len = Math.Min(total, mythrilMask.Length);
+            for (int i = 0; i < len; i++)
             {
-                Array.Copy(mythrilMask, hotspots, Math.Min(total, mythrilMask.Length));
+                if (mythrilMask[i] > 0f)
+                {
+                    anyPositive = true;
+                    break;
+                }
             }
+
+            if (!anyPositive) return null;
+
+            var hotspots = new float[total];
+            Array.Copy(mythrilMask, hotspots, len);
             return hotspots;
         }
 
@@ -253,6 +266,7 @@ namespace WorldOrogenCore.Processing
             };
 
             bool hasAnyMask = depositMasks != null && depositMasks.Count > 0;
+            bool hasStoneMask = depositMasks != null && depositMasks.ContainsKey(MineralKind.Stone);
             if (depositMasks != null)
             {
                 foreach (var kv in depositMasks)
@@ -316,9 +330,17 @@ namespace WorldOrogenCore.Processing
                 {
                     byte rock = rockIndices[i];
                     if (rock == 0) continue;
-                    // Granite(8), Limestone(4), Sandstone(2), Slate(9), Gneiss(10) -> building stone
-                    if (rock == 8 || rock == 4 || rock == 2 || rock == 9 || rock == 10)
-                        scores[MineralKind.Stone][i] = Math.Max(scores[MineralKind.Stone][i], 0.35f);
+                    string bt = terrain.BaseTiles[i];
+
+                    // Granite(8), Limestone(4), Sandstone(2), Slate(9), Gneiss(10), Shield(11) -> strong building stone baseline
+                    if (rock == 8 || rock == 4 || rock == 2 || rock == 9 || rock == 10 || rock == 11)
+                    {
+                        float stBias = 0.58f;
+                        if (bt == "hills") stBias += 0.18f;
+                        else if (bt == "soil_high") stBias += 0.08f;
+                        scores[MineralKind.Stone][i] = Math.Max(scores[MineralKind.Stone][i], Math.Min(1f, stBias));
+                    }
+
                     // Basalt(6), Andesite(7), Greenstone(12), Ophiolite(13) -> metallic ore & gold bias
                     if (rock == 6 || rock == 7 || rock == 12 || rock == 13)
                     {
@@ -326,6 +348,7 @@ namespace WorldOrogenCore.Processing
                         if (rock == 12 || rock == 7)
                             scores[MineralKind.Gold][i] = Math.Max(scores[MineralKind.Gold][i], hasAnyMask ? 0.15f : 0.35f);
                     }
+
                     // Basalt(6), Andesite(7), Ophiolite(13) -> rare adamantine bias (higher in uplands)
                     if (rock == 6 || rock == 7 || rock == 13)
                     {
@@ -334,11 +357,42 @@ namespace WorldOrogenCore.Processing
                         if (elev >= settings.HillsMaxKm * 0.75) adamBias = Math.Min(1f, adamBias + 0.18f);
                         scores[MineralKind.Adamantine][i] = Math.Max(scores[MineralKind.Adamantine][i], adamBias);
                     }
+
                     // Gneiss(10), Shield(11), Greenstone(12) -> rare mythril bias
                     if (rock == 10 || rock == 11 || rock == 12)
                     {
                         float mythBias = hasAnyMask ? 0.14f : 0.34f;
                         scores[MineralKind.Mythril][i] = Math.Max(scores[MineralKind.Mythril][i], mythBias);
+                    }
+                }
+            }
+
+            // Guarantee natural stone outcrops even when metal deposit masks exist without explicit stone masks.
+            if (!hasStoneMask)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = y * w + x;
+                        string bt = terrain.BaseTiles[i];
+                        if (!IsValidMineralTile(bt)) continue;
+
+                        float naturalStone = 0f;
+                        if (bt == "hills") naturalStone = 0.78f;
+                        else if (bt == "soil_high") naturalStone = 0.56f;
+                        else if (bt == "soil_low")
+                        {
+                            float n = BiomeClassifier.Hash01(x, y, settings.Seed + 3701);
+                            if (n > 0.72f)
+                                naturalStone = 0.38f + (n - 0.72f) * 0.50f;
+                        }
+
+                        if (biomes.BiomeIds[i] == "rocklands")
+                            naturalStone = Math.Max(naturalStone, 0.72f);
+
+                        if (naturalStone > scores[MineralKind.Stone][i])
+                            scores[MineralKind.Stone][i] = naturalStone;
                     }
                 }
             }
@@ -366,7 +420,7 @@ namespace WorldOrogenCore.Processing
 
                         if (elev >= settings.SoilHighMaxKm * 0.7 && elev < settings.MountainsMaxKm)
                         {
-                            scores[MineralKind.Stone][i] = 0.45f + n * 0.35f;
+                            scores[MineralKind.Stone][i] = Math.Max(scores[MineralKind.Stone][i], 0.45f + n * 0.35f);
                             if (elev >= settings.SoilHighMaxKm * 0.95)
                                 scores[MineralKind.Ore][i] = 0.35f + n * 0.45f;
                         }
@@ -386,45 +440,55 @@ namespace WorldOrogenCore.Processing
             if (density <= 0.001f)
                 return new DepositPlanningResult(placements, scores[MineralKind.Mythril]);
 
-            // Minimum spacing between mineral nodes scales inversely with density (3..7 tiles) and grows slightly on huge maps.
-            int minSpacing = Math.Max(3, (int)Math.Round(7 - density * 4));
-            if (total > 4000000) minSpacing += 2;
-            else if (total > 1500000) minSpacing += 1;
+            int habitableLandTiles = 0;
+            for (int i = 0; i < total; i++)
+            {
+                if (IsValidMineralTile(terrain.BaseTiles[i]))
+                    habitableLandTiles++;
+            }
+
+            int targetMaxMinerals = Math.Min(
+                AbsoluteMineralCap,
+                Math.Max(24, (int)(habitableLandTiles / 110.0 * (0.45 + density * 1.1))));
+
+            // Keep realistic spacing so minerals never choke out forests.
+            int baseSpacing = Math.Max(5, (int)Math.Round(11 - density * 6)); // 8 at default 0.5
+            if (total > 4000000) baseSpacing += 2;
+            else if (total > 1500000) baseSpacing += 1;
+
             var occupied = new bool[total];
             float threshold = 0.58f - density * 0.30f; // 0.58 sparse .. 0.28 dense
 
-            // Order rare minerals first so fictional/precious deposits aren't crowded out by stone.
-            MineralKind[] order = { MineralKind.Adamantine, MineralKind.Mythril, MineralKind.Gold, MineralKind.Silver, MineralKind.Ore, MineralKind.Stone };
+            // Stage A: Rare veins first (rarest priority, stricter thresholds, wider spacing).
+            MineralKind[] rareOrder = { MineralKind.Adamantine, MineralKind.Mythril, MineralKind.Gold, MineralKind.Silver };
+            int rareSpacing = baseSpacing + 3;
 
-            foreach (MineralKind kind in order)
+            foreach (MineralKind kind in rareOrder)
             {
                 float[] field = scores[kind];
-                float kindThresh = kind switch
-                {
-                    MineralKind.Adamantine => Math.Max(0.45f, threshold + 0.18f),
-                    MineralKind.Mythril => Math.Max(0.45f, threshold + 0.18f),
-                    MineralKind.Gold => Math.Max(0.38f, threshold + 0.10f),
-                    MineralKind.Silver => Math.Max(0.38f, threshold + 0.10f),
-                    MineralKind.Ore => threshold,
-                    _ => Math.Max(0.28f, threshold - 0.04f)
-                };
+                float kindThresh = (kind == MineralKind.Adamantine || kind == MineralKind.Mythril)
+                    ? Math.Max(0.56f, threshold + 0.20f)
+                    : Math.Max(0.48f, threshold + 0.12f);
 
-                for (int y = 0; y < h; y++)
+                for (int y = 0; y < h && placements.Count < targetMaxMinerals; y++)
                 {
-                    for (int x = 0; x < w; x++)
+                    for (int x = 0; x < w && placements.Count < targetMaxMinerals; x++)
                     {
                         int i = y * w + x;
                         string baseTile = terrain.BaseTiles[i];
                         if (!IsValidMineralTile(baseTile)) continue;
+                        if (IsFertileRiverBank(terrain, i, settings)) continue;
                         if (field[i] < kindThresh) continue;
+                        if (!CanFitFootprint1110(terrain, x, y)) continue;
 
+                        float terrainMult = GetRareTerrainMultiplier(baseTile);
                         float roll = BiomeClassifier.Hash01(x, y, settings.Seed + ((int)kind + 1) * 7919);
-                        float placeChance = 0.08f + density * 0.22f * field[i];
-                        if (kind == MineralKind.Adamantine || kind == MineralKind.Mythril) placeChance *= 0.42f;
-                        else if (kind == MineralKind.Gold || kind == MineralKind.Silver) placeChance *= 0.65f;
+                        float placeChance = (0.09f + density * 0.28f * field[i]) * terrainMult;
+                        if (kind == MineralKind.Adamantine || kind == MineralKind.Mythril) placeChance *= 0.50f;
+                        else placeChance *= 0.72f;
 
                         if (roll > placeChance) continue;
-                        if (IsTooClose(occupied, w, h, x, y, minSpacing)) continue;
+                        if (IsTooClose(occupied, w, h, x, y, rareSpacing)) continue;
 
                         occupied[i] = true;
                         placements.Add(new MineralPlacement(x, y, kind, field[i]));
@@ -432,7 +496,83 @@ namespace WorldOrogenCore.Processing
                 }
             }
 
-            if (placements.Count > AbsoluteMineralCap)
+            // Stage B: Competitive Stone vs Ore selection so Ore never floods the world or starves Stone.
+            float[] stoneField = scores[MineralKind.Stone];
+            float[] oreField = scores[MineralKind.Ore];
+            float stoneThresh = Math.Max(0.32f, threshold - 0.05f);
+            float oreThresh = Math.Max(0.48f, threshold + 0.12f);
+            int stonePlaced = 0;
+            int orePlaced = 0;
+
+            for (int y = 0; y < h && placements.Count < targetMaxMinerals; y++)
+            {
+                for (int x = 0; x < w && placements.Count < targetMaxMinerals; x++)
+                {
+                    int i = y * w + x;
+                    string baseTile = terrain.BaseTiles[i];
+                    if (!IsValidMineralTile(baseTile)) continue;
+                    if (IsFertileRiverBank(terrain, i, settings)) continue;
+
+                    float stoneScore = stoneField[i];
+                    float oreScore = oreField[i];
+                    bool stoneOk = stoneScore >= stoneThresh;
+                    bool oreOk = oreScore >= oreThresh;
+                    if (!stoneOk && !oreOk) continue;
+
+                    float tieRoll = BiomeClassifier.Hash01(x, y, settings.Seed + 12347);
+                    MineralKind chosen;
+                    float chosenScore;
+                    if (stoneOk && oreOk)
+                    {
+                        if (oreScore > stoneScore + 0.14f || (Math.Abs(oreScore - stoneScore) <= 0.14f && tieRoll > 0.58f))
+                        {
+                            chosen = MineralKind.Ore;
+                            chosenScore = oreScore;
+                        }
+                        else
+                        {
+                            chosen = MineralKind.Stone;
+                            chosenScore = stoneScore;
+                        }
+                    }
+                    else if (oreOk)
+                    {
+                        chosen = MineralKind.Ore;
+                        chosenScore = oreScore;
+                    }
+                    else
+                    {
+                        chosen = MineralKind.Stone;
+                        chosenScore = stoneScore;
+                    }
+
+                    // Keep Stone healthy and prevent Ore from dominating total common minerals.
+                    if (chosen == MineralKind.Ore && (stonePlaced + orePlaced >= 12) && orePlaced >= Math.Max(4, (int)(stonePlaced * 0.90) + 6))
+                    {
+                        if (!stoneOk) continue;
+                        chosen = MineralKind.Stone;
+                        chosenScore = stoneScore;
+                    }
+
+                    float terrainMult = GetCommonTerrainMultiplier(baseTile);
+                    float roll = BiomeClassifier.Hash01(x, y, settings.Seed + ((int)chosen + 1) * 7919);
+                    float placeChance = (0.08f + density * 0.24f * chosenScore) * terrainMult;
+                    if (roll > placeChance) continue;
+
+                    if (!CanFitFootprint1110(terrain, x, y)) continue;
+                    int localSpacing = (baseTile == "hills" || baseTile == "soil_high")
+                        ? Math.Max(4, baseSpacing - 2)
+                        : baseSpacing + 2;
+                    if (IsTooClose(occupied, w, h, x, y, localSpacing)) continue;
+
+                    occupied[i] = true;
+                    placements.Add(new MineralPlacement(x, y, chosen, chosenScore));
+                    if (chosen == MineralKind.Stone) stonePlaced++;
+                    else orePlaced++;
+                }
+            }
+
+            if (placements.Count > targetMaxMinerals)
             {
                 var rare = new List<MineralPlacement>();
                 var common = new List<MineralPlacement>();
@@ -446,17 +586,17 @@ namespace WorldOrogenCore.Processing
                         common.Add(p);
                 }
 
-                var capped = new List<MineralPlacement>(AbsoluteMineralCap);
-                if (rare.Count >= AbsoluteMineralCap)
+                var capped = new List<MineralPlacement>(targetMaxMinerals);
+                if (rare.Count >= targetMaxMinerals)
                 {
-                    double step = (double)rare.Count / AbsoluteMineralCap;
-                    for (int k = 0; k < AbsoluteMineralCap; k++)
+                    double step = (double)rare.Count / targetMaxMinerals;
+                    for (int k = 0; k < targetMaxMinerals; k++)
                         capped.Add(rare[Math.Min(rare.Count - 1, (int)(k * step))]);
                 }
                 else
                 {
                     capped.AddRange(rare);
-                    int remaining = AbsoluteMineralCap - rare.Count;
+                    int remaining = targetMaxMinerals - rare.Count;
                     if (common.Count <= remaining)
                     {
                         capped.AddRange(common);
@@ -472,6 +612,45 @@ namespace WorldOrogenCore.Processing
             }
 
             return new DepositPlanningResult(placements, scores[MineralKind.Mythril]);
+        }
+
+        private static bool IsFertileRiverBank(TerrainGrid terrain, int index, ImportSettings settings)
+            => terrain.Rivers != null && terrain.Rivers.IsBank[index] && settings.RiverBankStyle == RiverBankStyle.FertileSoil;
+
+        private static float GetCommonTerrainMultiplier(string baseTile) => baseTile switch
+        {
+            "hills" => 1.35f,
+            "soil_high" => 0.90f,
+            "soil_low" => 0.30f,
+            _ => 0.25f
+        };
+
+        private static float GetRareTerrainMultiplier(string baseTile) => baseTile switch
+        {
+            "hills" => 1.35f,
+            "soil_high" => 0.95f,
+            "soil_low" => 0.45f,
+            _ => 0.35f
+        };
+
+        private static bool CanFitFootprint1110(TerrainGrid terrain, int x, int y)
+        {
+            int w = terrain.Width;
+            int h = terrain.Height;
+            // WorldBox BuildingFundament(1, 1, 1, 0) in PNG top-down coords: x-1..x+1, y-1..y.
+            if (x < 1 || x >= w - 1 || y < 1 || y >= h)
+                return false;
+
+            for (int ny = y - 1; ny <= y; ny++)
+            {
+                int rowOff = ny * w;
+                for (int nx = x - 1; nx <= x + 1; nx++)
+                {
+                    if (!IsValidMineralTile(terrain.BaseTiles[rowOff + nx]))
+                        return false;
+                }
+            }
+            return true;
         }
 
         private static bool IsValidMineralTile(string baseTile)
